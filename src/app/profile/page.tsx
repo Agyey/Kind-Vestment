@@ -12,8 +12,13 @@ import { usePlayerStore } from '@/stores/usePlayerStore';
 import { usePortfolioStore } from '@/stores/usePortfolioStore';
 import { getLevelForXP, getXPProgress, getXPToNextLevel } from '@/data/levels';
 import { SCENARIOS } from '@/data/scenarios';
+import { QUEST_CHAINS } from '@/lib/quests';
 import { formatCurrency } from '@/lib/format';
 import { cn } from '@/lib/cn';
+import { DailyChallengeCard } from '@/components/gamification/DailyChallengeCard';
+import { StreakDisplay } from '@/components/gamification/StreakDisplay';
+import { SeasonPass } from '@/components/gamification/SeasonPass';
+import { QuestCard } from '@/components/gamification/QuestCard';
 
 const container = {
   hidden: { opacity: 0 },
@@ -35,6 +40,7 @@ export default function ProfilePage() {
 
   const [isEditing, setIsEditing] = useState(false);
   const [nameInput, setNameInput] = useState(profile.displayName);
+  const [profileTab, setProfileTab] = useState<'overview' | 'quests' | 'season'>('overview');
 
   const isNewUser =
     profile.displayName === 'New Investor' &&
@@ -208,6 +214,59 @@ export default function ProfilePage() {
             </GlowCard>
           </motion.div>
 
+          {/* Daily Challenge + Streak */}
+          <motion.div variants={item}>
+            <div className="grid gap-4 md:grid-cols-2">
+              <DailyChallengeCard />
+              <StreakDisplay showCalendar />
+            </div>
+          </motion.div>
+
+          {/* Profile sub-tabs: Overview | Quests | Season */}
+          <motion.div variants={item}>
+            <div className="flex gap-1 border-b border-[#1a1a2e] pb-2">
+              {(['overview', 'quests', 'season'] as const).map((tab) => (
+                <button
+                  key={tab}
+                  type="button"
+                  onClick={() => setProfileTab(tab)}
+                  className={cn(
+                    'rounded-md px-4 py-1.5 text-xs font-semibold capitalize transition-all',
+                    profileTab === tab
+                      ? 'bg-cyan-500/15 text-cyan-400'
+                      : 'text-gray-500 hover:text-gray-300',
+                  )}
+                >
+                  {tab}
+                </button>
+              ))}
+            </div>
+          </motion.div>
+
+          {/* ---- Tab: Quests ---- */}
+          {profileTab === 'quests' && (
+            <motion.div variants={item} className="space-y-3">
+              <h2 className="text-sm font-medium text-white">Active Quests</h2>
+              {QUEST_CHAINS.map((quest) => (
+                <QuestCard
+                  key={quest.id}
+                  quest={quest}
+                  playerLevel={currentLevel.level}
+                />
+              ))}
+            </motion.div>
+          )}
+
+          {/* ---- Tab: Season ---- */}
+          {profileTab === 'season' && (
+            <motion.div variants={item}>
+              <SeasonPass seasonXP={profile.xp} />
+            </motion.div>
+          )}
+
+          {/* ---- Tab: Overview (stats + scores + sessions) ---- */}
+          {profileTab === 'overview' && (
+          <>
           {/* Stats grid */}
           <motion.div variants={item}>
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -325,6 +384,8 @@ export default function ProfilePage() {
               )}
             </GlowCard>
           </motion.div>
+          </>
+          )}
         </motion.div>
       </div>
     </AppShell>

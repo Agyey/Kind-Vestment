@@ -12,12 +12,17 @@ import { CyberpunkBadge } from '@/components/ui/CyberpunkBadge';
 import { ProgressBar } from '@/components/ui/ProgressBar';
 import { CandlestickChart } from '@/components/charts/CandlestickChart';
 import { FundamentalsPanel } from '@/components/education/FundamentalsPanel';
+import OptionsChain from '@/components/trading/OptionsChain';
+import OptionOrderForm from '@/components/trading/OptionOrderForm';
+import { OrderBook } from '@/components/trading/OrderBook';
+import MarginPanel from '@/components/trading/MarginPanel';
 import { usePortfolioStore } from '@/stores/usePortfolioStore';
 import { useMarketStore } from '@/stores/useMarketStore';
 import { usePlayerStore } from '@/stores/usePlayerStore';
 import { formatCurrency, formatPercent, formatCompactNumber, formatShares } from '@/lib/format';
 import { cn } from '@/lib/cn';
 import type { OrderSide, OrderType, OHLCVBar } from '@/types';
+import type { OptionContract } from '@/types/options';
 
 // ---------------------------------------------------------------------------
 // Animation helpers
@@ -50,6 +55,7 @@ const TIME_RANGES = [
 // Research tabs
 // ---------------------------------------------------------------------------
 
+type ChartTab = 'chart' | 'options' | 'orderbook';
 type ResearchTab = 'fundamentals' | 'overview';
 
 // ---------------------------------------------------------------------------
@@ -86,6 +92,9 @@ export default function TradePage({ params }: TradePageProps) {
   const [chartData, setChartData] = useState<OHLCVBar[]>([]);
   const [chartLoading, setChartLoading] = useState(true);
   const [researchTab, setResearchTab] = useState<ResearchTab>('overview');
+  const [chartTab, setChartTab] = useState<ChartTab>('chart');
+  const [selectedOption, setSelectedOption] = useState<OptionContract | null>(null);
+  const [showMargin, setShowMargin] = useState(false);
 
   // -- Redirect if no session --
   useEffect(() => {
@@ -264,37 +273,109 @@ export default function TradePage({ params }: TradePageProps) {
         <div className="grid gap-6 lg:grid-cols-[1fr_380px]">
           {/* LEFT COLUMN */}
           <div className="space-y-6">
-            {/* ---- Chart ---- */}
+            {/* ---- Chart / Options / Order Book tabs ---- */}
             <motion.div variants={fadeUp}>
               <GlowCard glow="none" className="space-y-3 p-0 overflow-hidden">
-                {/* Time range tabs */}
+                {/* Main content tab bar */}
                 <div className="flex items-center gap-1 border-b border-[#1a1a2e] px-4 pt-3 pb-2">
-                  {TIME_RANGES.map((r) => (
+                  {(['chart', 'options', 'orderbook'] as const).map((tab) => (
                     <button
-                      key={r.label}
+                      key={tab}
                       type="button"
-                      onClick={() => setSelectedRange(r.label)}
+                      onClick={() => setChartTab(tab)}
                       className={cn(
-                        'rounded-md px-3 py-1.5 text-xs font-semibold transition-all',
-                        selectedRange === r.label
+                        'rounded-md px-4 py-1.5 text-xs font-semibold transition-all',
+                        chartTab === tab
                           ? 'bg-cyan-500/15 text-cyan-400 shadow-[0_0_8px_rgba(0,240,255,0.15)]'
                           : 'text-gray-500 hover:bg-white/[0.03] hover:text-gray-300',
                       )}
                     >
-                      {r.label}
+                      {tab === 'chart' ? 'Chart' : tab === 'options' ? 'Options' : 'Order Book'}
                     </button>
                   ))}
-                  {chartLoading && (
-                    <span className="ml-auto text-[10px] text-gray-600 animate-pulse">
-                      Loading...
-                    </span>
-                  )}
                 </div>
 
-                {/* Candlestick chart */}
-                <div className="px-1 pb-1">
-                  <CandlestickChart data={chartData} height={420} />
-                </div>
+                <AnimatePresence mode="wait">
+                  {/* ---- Chart tab ---- */}
+                  {chartTab === 'chart' && (
+                    <motion.div
+                      key="chart"
+                      initial={{ opacity: 0 }}
+                      animate={{ opacity: 1, transition: { duration: 0.25, ease: 'easeOut' as const } }}
+                      exit={{ opacity: 0, transition: { duration: 0.15, ease: 'easeOut' as const } }}
+                    >
+                      {/* Time range tabs */}
+                      <div className="flex items-center gap-1 px-4 pb-2">
+                        {TIME_RANGES.map((r) => (
+                          <button
+                            key={r.label}
+                            type="button"
+                            onClick={() => setSelectedRange(r.label)}
+                            className={cn(
+                              'rounded-md px-3 py-1.5 text-xs font-semibold transition-all',
+                              selectedRange === r.label
+                                ? 'bg-cyan-500/15 text-cyan-400 shadow-[0_0_8px_rgba(0,240,255,0.15)]'
+                                : 'text-gray-500 hover:bg-white/[0.03] hover:text-gray-300',
+                            )}
+                          >
+                            {r.label}
+                          </button>
+                        ))}
+                        {chartLoading && (
+                          <span className="ml-auto text-[10px] text-gray-600 animate-pulse">
+                            Loading...
+                          </span>
+                        )}
+                      </div>
+                      <div className="px-1 pb-1">
+                        <CandlestickChart data={chartData} height={420} />
+                      </div>
+                    </motion.div>
+                  )}
+
+                  {/* ---- Options tab ---- */}
+                  {chartTab === 'options' && (
+                    <motion.div
+                      key="options"
+                      initial={{ opacity: 0 }}
+                      animate={{ opacity: 1, transition: { duration: 0.25, ease: 'easeOut' as const } }}
+                      exit={{ opacity: 0, transition: { duration: 0.15, ease: 'easeOut' as const } }}
+                      className="px-2 pb-3 space-y-4"
+                    >
+                      <OptionsChain
+                        underlying={symbol}
+                        currentPrice={currentPrice}
+                        onSelectContract={setSelectedOption}
+                        selectedContract={selectedOption}
+                      />
+                      {selectedOption && (
+                        <OptionOrderForm
+                          contract={selectedOption}
+                          onSubmitOrder={(order) => {
+                            awardXP(15, `Placed option order on ${symbol}`);
+                            setToast(`Option order: ${order.side} ${order.quantity}x ${order.contract.type} @ $${order.contract.strike}`);
+                            setSelectedOption(null);
+                            setTimeout(() => setToast(null), 3000);
+                          }}
+                          onCancel={() => setSelectedOption(null)}
+                        />
+                      )}
+                    </motion.div>
+                  )}
+
+                  {/* ---- Order Book tab ---- */}
+                  {chartTab === 'orderbook' && (
+                    <motion.div
+                      key="orderbook"
+                      initial={{ opacity: 0 }}
+                      animate={{ opacity: 1, transition: { duration: 0.25, ease: 'easeOut' as const } }}
+                      exit={{ opacity: 0, transition: { duration: 0.15, ease: 'easeOut' as const } }}
+                      className="px-2 pb-3"
+                    >
+                      <OrderBook symbol={symbol} currentPrice={currentPrice} />
+                    </motion.div>
+                  )}
+                </AnimatePresence>
               </GlowCard>
             </motion.div>
 
@@ -645,6 +726,37 @@ export default function TradePage({ params }: TradePageProps) {
                 {side === 'buy' ? 'Buy' : 'Sell'} {symbol}
               </NeonButton>
             </GlowCard>
+
+            {/* Margin Panel (collapsible) */}
+            <div className="mt-4">
+              <button
+                type="button"
+                onClick={() => setShowMargin(!showMargin)}
+                className={cn(
+                  'flex w-full items-center justify-between rounded-lg border px-4 py-2.5 text-xs font-semibold transition-all',
+                  showMargin
+                    ? 'border-amber-500/30 bg-amber-500/5 text-amber-400'
+                    : 'border-[#1a1a2e] bg-[#0d0d1a] text-gray-500 hover:text-gray-300',
+                )}
+              >
+                <span>Margin Trading</span>
+                <span className="text-[10px]">{showMargin ? '[-]' : '[+]'}</span>
+              </button>
+              <AnimatePresence>
+                {showMargin && (
+                  <motion.div
+                    initial={{ opacity: 0, height: 0 }}
+                    animate={{ opacity: 1, height: 'auto', transition: { duration: 0.3, ease: 'easeOut' as const } }}
+                    exit={{ opacity: 0, height: 0, transition: { duration: 0.2, ease: 'easeOut' as const } }}
+                    className="overflow-hidden"
+                  >
+                    <div className="pt-3">
+                      <MarginPanel />
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
           </motion.div>
         </div>
 

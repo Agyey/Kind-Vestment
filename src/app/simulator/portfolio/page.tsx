@@ -23,6 +23,8 @@ import { AnimatedNumber } from '@/components/ui/AnimatedNumber';
 import { NeonButton } from '@/components/ui/NeonButton';
 import { Sparkline } from '@/components/ui/Sparkline';
 import { CyberpunkBadge } from '@/components/ui/CyberpunkBadge';
+import { DailyChallengeCard } from '@/components/gamification/DailyChallengeCard';
+import { StreakDisplay } from '@/components/gamification/StreakDisplay';
 import { usePortfolioStore } from '@/stores/usePortfolioStore';
 import { useMarketStore } from '@/stores/useMarketStore';
 import { formatCurrency, formatPercent } from '@/lib/format';
@@ -183,6 +185,15 @@ export default function PortfolioDashboardPage() {
               Trade
             </NeonButton>
           </Link>
+        </motion.div>
+
+        {/* Gamification bar */}
+        <motion.div
+          variants={fadeUp}
+          className="grid gap-4 sm:grid-cols-2"
+        >
+          <DailyChallengeCard />
+          <StreakDisplay compact />
         </motion.div>
 
         {/* Summary cards */}
@@ -495,8 +506,55 @@ export default function PortfolioDashboardPage() {
                 </tbody>
               </table>
             ) : (
-              <div className="py-12 text-center text-gray-600">
-                No positions yet. Start trading to build your portfolio.
+              <div className="flex flex-col items-center py-16 text-center">
+                <span className="mb-3 text-5xl" role="img" aria-label="Vestor teaching">
+                  {'\u{1F393}'}
+                </span>
+                <h3 className="mb-2 text-xl font-bold text-white">
+                  Your portfolio is empty
+                </h3>
+                <p className="mb-8 max-w-sm text-sm text-gray-500">
+                  Let&apos;s make your first trade! Pick a stock, run a
+                  scenario, or browse what&apos;s popular.
+                </p>
+
+                <div className="grid w-full max-w-lg gap-3 sm:grid-cols-3">
+                  <Link href="/simulator/trade">
+                    <GlowCard
+                      glow="cyan"
+                      className="cursor-pointer p-4 text-center transition-transform hover:scale-[1.03]"
+                    >
+                      <span className="mb-1 block text-2xl">{'\u{1F50D}'}</span>
+                      <span className="text-sm font-medium text-cyan-400">
+                        Search Stocks
+                      </span>
+                    </GlowCard>
+                  </Link>
+
+                  <Link href="/simulator/trade">
+                    <GlowCard
+                      glow="purple"
+                      className="cursor-pointer p-4 text-center transition-transform hover:scale-[1.03]"
+                    >
+                      <span className="mb-1 block text-2xl">{'\u{1F525}'}</span>
+                      <span className="text-sm font-medium text-purple-400">
+                        Browse Popular
+                      </span>
+                    </GlowCard>
+                  </Link>
+
+                  <Link href="/scenarios">
+                    <GlowCard
+                      glow="red"
+                      className="cursor-pointer p-4 text-center transition-transform hover:scale-[1.03]"
+                    >
+                      <span className="mb-1 block text-2xl">{'\u{1F3AE}'}</span>
+                      <span className="text-sm font-medium text-rose-400">
+                        Try a Scenario
+                      </span>
+                    </GlowCard>
+                  </Link>
+                </div>
               </div>
             )}
           </GlowCard>
