@@ -1,25 +1,60 @@
 'use client';
 
-import { useState, useEffect, useMemo, use } from 'react';
+import { useState, useEffect, useMemo, useCallback, use } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { motion, AnimatePresence } from 'framer-motion';
+import { subDays, format } from 'date-fns';
 import { AppShell } from '@/components/layout/AppShell';
 import { GlowCard } from '@/components/ui/GlowCard';
 import { NeonButton } from '@/components/ui/NeonButton';
 import { CyberpunkBadge } from '@/components/ui/CyberpunkBadge';
+import { ProgressBar } from '@/components/ui/ProgressBar';
+import { CandlestickChart } from '@/components/charts/CandlestickChart';
+import { FundamentalsPanel } from '@/components/education/FundamentalsPanel';
 import { usePortfolioStore } from '@/stores/usePortfolioStore';
 import { useMarketStore } from '@/stores/useMarketStore';
 import { usePlayerStore } from '@/stores/usePlayerStore';
-import { FundamentalsPanel } from '@/components/education/FundamentalsPanel';
-import { formatCurrency, formatPercent } from '@/lib/format';
+import { formatCurrency, formatPercent, formatCompactNumber } from '@/lib/format';
 import { cn } from '@/lib/cn';
-import type { OrderSide, OrderType } from '@/types';
+import type { OrderSide, OrderType, OHLCVBar } from '@/types';
+
+// ---------------------------------------------------------------------------
+// Animation helpers
+// ---------------------------------------------------------------------------
 
 const fadeUp = {
   hidden: { opacity: 0, y: 16 },
   show: { opacity: 1, y: 0, transition: { duration: 0.4, ease: 'easeOut' as const } },
 };
+
+const stagger = {
+  hidden: { opacity: 0 },
+  show: { opacity: 1, transition: { staggerChildren: 0.06 } },
+};
+
+// ---------------------------------------------------------------------------
+// Time range options
+// ---------------------------------------------------------------------------
+
+const TIME_RANGES = [
+  { label: '1W', days: 7 },
+  { label: '1M', days: 30 },
+  { label: '3M', days: 90 },
+  { label: '6M', days: 180 },
+  { label: '1Y', days: 365 },
+  { label: '5Y', days: 1825 },
+] as const;
+
+// ---------------------------------------------------------------------------
+// Research tabs
+// ---------------------------------------------------------------------------
+
+type ResearchTab = 'fundamentals' | 'overview';
+
+// ---------------------------------------------------------------------------
+// Page component
+// ---------------------------------------------------------------------------
 
 interface TradePageProps {
   params: Promise<{ symbol: string }>;
@@ -29,58 +64,79 @@ export default function TradePage({ params }: TradePageProps) {
   const { symbol } = use(params);
   const router = useRouter();
 
+  // -- Stores --
   const session = usePortfolioStore((s) => s.session);
   const placeOrder = usePortfolioStore((s) => s.placeOrder);
   const quotes = useMarketStore((s) => s.quotes);
   const fetchQuotes = useMarketStore((s) => s.fetchQuotes);
-  const awardXP = usePlayerStore((s) => s.awardXP);
+  const fetchHistorical = useMarketStore((s) => s.fetchHistorical);
   const fundamentals = useMarketStore((s) => s.fundamentals);
+  const awardXP = usePlayerStore((s) => s.awardXP);
 
+  // -- Local state --
   const [side, setSide] = useState<OrderSide>('buy');
   const [orderType, setOrderType] = useState<OrderType>('market');
   const [quantity, setQuantity] = useState<string>('');
   const [limitPrice, setLimitPrice] = useState<string>('');
   const [stopPrice, setStopPrice] = useState<string>('');
   const [toast, setToast] = useState<string | null>(null);
+  const [selectedRange, setSelectedRange] = useState<string>('3M');
+  const [chartData, setChartData] = useState<OHLCVBar[]>([]);
+  const [chartLoading, setChartLoading] = useState(true);
+  const [researchTab, setResearchTab] = useState<ResearchTab>('overview');
 
-  // Redirect if no session
+  // -- Redirect if no session --
   useEffect(() => {
-    if (!session) {
-      router.replace('/simulator');
-    }
+    if (!session) router.replace('/simulator');
   }, [session, router]);
 
-  // Fetch quote on mount and every 15s
+  // -- Fetch quote on mount + interval --
   useEffect(() => {
     fetchQuotes([symbol]);
-    const interval = setInterval(() => fetchQuotes([symbol]), 15_000);
-    return () => clearInterval(interval);
+    const id = setInterval(() => fetchQuotes([symbol]), 15_000);
+    return () => clearInterval(id);
   }, [symbol, fetchQuotes]);
 
-  // Fetch fundamentals on mount
+  // -- Fetch fundamentals on mount --
   useEffect(() => {
     useMarketStore.getState().fetchFundamentals(symbol);
   }, [symbol]);
 
+  // -- Load chart data when range changes --
+  const loadChart = useCallback(
+    async (rangeDays: number) => {
+      setChartLoading(true);
+      const today = new Date();
+      const from = format(subDays(today, rangeDays), 'yyyy-MM-dd');
+      const to = format(today, 'yyyy-MM-dd');
+      const bars = await fetchHistorical(symbol, from, to);
+      setChartData(bars);
+      setChartLoading(false);
+    },
+    [symbol, fetchHistorical],
+  );
+
+  useEffect(() => {
+    const range = TIME_RANGES.find((r) => r.label === selectedRange) ?? TIME_RANGES[2];
+    loadChart(range.days);
+  }, [selectedRange, loadChart]);
+
+  // -- Derived data --
   const quote = quotes[symbol];
   const currentPrice = quote?.price ?? 0;
   const change = quote?.change ?? 0;
   const changePercent = quote?.changePercent ?? 0;
   const assetName = quote?.name ?? symbol;
   const isPositive = change >= 0;
+  const fund = fundamentals[symbol.toUpperCase()] ?? fundamentals[symbol] ?? null;
 
   const qty = parseFloat(quantity) || 0;
   const estimatedTotal = useMemo(() => {
-    if (orderType === 'limit' && limitPrice) {
-      return qty * parseFloat(limitPrice);
-    }
-    if (orderType === 'stop' && stopPrice) {
-      return qty * parseFloat(stopPrice);
-    }
+    if (orderType === 'limit' && limitPrice) return qty * parseFloat(limitPrice);
+    if (orderType === 'stop' && stopPrice) return qty * parseFloat(stopPrice);
     return qty * currentPrice;
   }, [qty, currentPrice, orderType, limitPrice, stopPrice]);
 
-  // Orders for this symbol in current session
   const symbolOrders = useMemo(
     () =>
       session?.orders
@@ -90,14 +146,11 @@ export default function TradePage({ params }: TradePageProps) {
     [session?.orders, symbol],
   );
 
-  // Current position for this symbol
-  const position = session?.portfolio.positions.find(
-    (p) => p.symbol === symbol,
-  );
+  const position = session?.portfolio.positions.find((p) => p.symbol === symbol);
 
+  // -- Place order handler --
   function handlePlaceOrder() {
     if (!session || qty <= 0) return;
-
     try {
       const order = placeOrder({
         symbol,
@@ -109,10 +162,7 @@ export default function TradePage({ params }: TradePageProps) {
         limitPrice: limitPrice ? parseFloat(limitPrice) : undefined,
         stopPrice: stopPrice ? parseFloat(stopPrice) : undefined,
       });
-
-      // Award XP
       awardXP(10, `Placed ${side} order for ${symbol}`);
-
       setToast(
         order.status === 'filled'
           ? `Order filled at ${formatCurrency(order.filledPrice ?? currentPrice)}`
@@ -121,44 +171,54 @@ export default function TradePage({ params }: TradePageProps) {
       setQuantity('');
       setLimitPrice('');
       setStopPrice('');
-
-      // Clear toast after 3s
       setTimeout(() => setToast(null), 3000);
     } catch (err) {
-      setToast(
-        `Error: ${err instanceof Error ? err.message : 'Unknown error'}`,
-      );
+      setToast(`Error: ${err instanceof Error ? err.message : 'Unknown error'}`);
       setTimeout(() => setToast(null), 4000);
     }
   }
 
   if (!session) return null;
 
+  // -- 52-week range helpers --
+  const w52Low = fund?.fiftyTwoWeekLow ?? 0;
+  const w52High = fund?.fiftyTwoWeekHigh ?? 0;
+  const w52Range = w52High - w52Low;
+  const w52Progress = w52Range > 0 ? (currentPrice - w52Low) / w52Range : 0.5;
+
   return (
     <AppShell>
       <motion.div
         initial="hidden"
         animate="show"
-        variants={{
-          hidden: { opacity: 0 },
-          show: { opacity: 1, transition: { staggerChildren: 0.06 } },
-        }}
-        className="mx-auto max-w-6xl space-y-6 px-2 py-6"
+        variants={stagger}
+        className="mx-auto max-w-7xl space-y-6 px-2 py-6"
       >
         {/* Back link */}
         <motion.div variants={fadeUp}>
           <Link
-            href="/simulator/portfolio"
+            href="/simulator/trade"
             className="text-sm text-gray-500 transition-colors hover:text-cyan-400"
           >
-            &larr; Back to Portfolio
+            &larr; Back to Search
           </Link>
         </motion.div>
 
-        {/* Asset header */}
+        {/* ---------------------------------------------------------------- */}
+        {/* Header: Symbol / Price / Change                                  */}
+        {/* ---------------------------------------------------------------- */}
         <motion.div variants={fadeUp} className="flex flex-wrap items-end gap-4">
           <div>
-            <h1 className="text-3xl font-bold text-white">{symbol}</h1>
+            <div className="flex items-center gap-3">
+              <h1 className="text-3xl font-bold text-white">{symbol}</h1>
+              {quote?.assetType && (
+                <CyberpunkBadge
+                  label={quote.assetType.toUpperCase()}
+                  variant="medium"
+                  size="sm"
+                />
+              )}
+            </div>
             <p className="text-sm text-gray-500">{assetName}</p>
           </div>
           <div className="flex items-baseline gap-3">
@@ -185,70 +245,187 @@ export default function TradePage({ params }: TradePageProps) {
           </div>
         </motion.div>
 
-        {/* Fundamentals panel */}
-        <motion.div variants={fadeUp}>
-          <FundamentalsPanel fundamentals={fundamentals[symbol] ?? null} />
-        </motion.div>
-
-        {/* Current position info */}
-        {position && (
-          <motion.div variants={fadeUp}>
-            <GlowCard glow="none" className="flex flex-wrap gap-8">
-              <div>
-                <p className="text-xs text-gray-500">Your Position</p>
-                <p className="text-sm font-semibold text-white">
-                  {position.quantity} shares
-                </p>
-              </div>
-              <div>
-                <p className="text-xs text-gray-500">Avg Cost</p>
-                <p className="text-sm tabular-nums text-gray-300">
-                  {formatCurrency(position.averageCostBasis)}
-                </p>
-              </div>
-              <div>
-                <p className="text-xs text-gray-500">Market Value</p>
-                <p className="text-sm tabular-nums text-white">
-                  {formatCurrency(position.marketValue)}
-                </p>
-              </div>
-              <div>
-                <p className="text-xs text-gray-500">Unrealized P&L</p>
-                <p
-                  className={cn(
-                    'text-sm font-semibold tabular-nums',
-                    position.unrealizedPnL >= 0
-                      ? 'text-emerald-400'
-                      : 'text-rose-400',
-                  )}
-                >
-                  {position.unrealizedPnL >= 0 ? '+' : ''}
-                  {formatCurrency(position.unrealizedPnL)} (
-                  {formatPercent(position.unrealizedPnLPercent)})
-                </p>
-              </div>
-            </GlowCard>
-          </motion.div>
-        )}
-
+        {/* ---------------------------------------------------------------- */}
+        {/* Main grid: Chart + Research  |  Trade form                       */}
+        {/* ---------------------------------------------------------------- */}
         <div className="grid gap-6 lg:grid-cols-[1fr_380px]">
-          {/* Chart placeholder */}
-          <motion.div variants={fadeUp}>
-            <GlowCard glow="none" className="flex min-h-[400px] items-center justify-center">
-              <div className="text-center text-gray-600">
-                <div className="mx-auto mb-3 h-12 w-12 rounded-lg border border-[#1a1a2e] bg-[#0d0d1a] flex items-center justify-center text-lg">
-                  &#x1F4C8;
+          {/* LEFT COLUMN */}
+          <div className="space-y-6">
+            {/* ---- Chart ---- */}
+            <motion.div variants={fadeUp}>
+              <GlowCard glow="none" className="space-y-3 p-0 overflow-hidden">
+                {/* Time range tabs */}
+                <div className="flex items-center gap-1 border-b border-[#1a1a2e] px-4 pt-3 pb-2">
+                  {TIME_RANGES.map((r) => (
+                    <button
+                      key={r.label}
+                      type="button"
+                      onClick={() => setSelectedRange(r.label)}
+                      className={cn(
+                        'rounded-md px-3 py-1.5 text-xs font-semibold transition-all',
+                        selectedRange === r.label
+                          ? 'bg-cyan-500/15 text-cyan-400 shadow-[0_0_8px_rgba(0,240,255,0.15)]'
+                          : 'text-gray-500 hover:bg-white/[0.03] hover:text-gray-300',
+                      )}
+                    >
+                      {r.label}
+                    </button>
+                  ))}
+                  {chartLoading && (
+                    <span className="ml-auto text-[10px] text-gray-600 animate-pulse">
+                      Loading...
+                    </span>
+                  )}
                 </div>
-                <p className="text-sm">Chart Loading...</p>
-                <p className="mt-1 text-xs text-gray-700">
-                  Lightweight Charts integration coming soon
-                </p>
-              </div>
-            </GlowCard>
-          </motion.div>
 
-          {/* Trade form */}
-          <motion.div variants={fadeUp}>
+                {/* Candlestick chart */}
+                <div className="px-1 pb-1">
+                  <CandlestickChart data={chartData} height={420} />
+                </div>
+              </GlowCard>
+            </motion.div>
+
+            {/* ---- Current Position ---- */}
+            {position && (
+              <motion.div variants={fadeUp}>
+                <GlowCard glow="none" className="flex flex-wrap gap-8">
+                  <div>
+                    <p className="text-xs text-gray-500">Your Position</p>
+                    <p className="text-sm font-semibold text-white">
+                      {position.quantity} shares
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-gray-500">Avg Cost</p>
+                    <p className="text-sm tabular-nums text-gray-300">
+                      {formatCurrency(position.averageCostBasis)}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-gray-500">Market Value</p>
+                    <p className="text-sm tabular-nums text-white">
+                      {formatCurrency(position.marketValue)}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-gray-500">Unrealized P&L</p>
+                    <p
+                      className={cn(
+                        'text-sm font-semibold tabular-nums',
+                        position.unrealizedPnL >= 0 ? 'text-emerald-400' : 'text-rose-400',
+                      )}
+                    >
+                      {position.unrealizedPnL >= 0 ? '+' : ''}
+                      {formatCurrency(position.unrealizedPnL)} (
+                      {formatPercent(position.unrealizedPnLPercent)})
+                    </p>
+                  </div>
+                </GlowCard>
+              </motion.div>
+            )}
+
+            {/* ---- Research Panel (tabbed) ---- */}
+            <motion.div variants={fadeUp}>
+              <GlowCard glow="none" className="space-y-4">
+                {/* Tab switcher */}
+                <div className="flex gap-1 border-b border-[#1a1a2e] pb-2">
+                  {(['overview', 'fundamentals'] as const).map((tab) => (
+                    <button
+                      key={tab}
+                      type="button"
+                      onClick={() => setResearchTab(tab)}
+                      className={cn(
+                        'rounded-md px-4 py-1.5 text-xs font-semibold capitalize transition-all',
+                        researchTab === tab
+                          ? 'bg-cyan-500/15 text-cyan-400'
+                          : 'text-gray-500 hover:text-gray-300',
+                      )}
+                    >
+                      {tab}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Overview tab */}
+                {researchTab === 'overview' && (
+                  <div className="space-y-5">
+                    {/* 52-Week Range */}
+                    {w52Range > 0 && (
+                      <div>
+                        <div className="mb-1 flex items-center justify-between text-xs">
+                          <span className="text-gray-500">52-Week Range</span>
+                          <span className="tabular-nums text-gray-400">
+                            {formatCurrency(w52Low)} &mdash; {formatCurrency(w52High)}
+                          </span>
+                        </div>
+                        <ProgressBar value={w52Progress} color="cyan" />
+                      </div>
+                    )}
+
+                    {/* Key stats grid */}
+                    <div className="grid grid-cols-2 gap-x-8 gap-y-3 sm:grid-cols-3">
+                      <StatItem
+                        label="Market Cap"
+                        value={fund?.marketCap ? formatCompactNumber(fund.marketCap) : '--'}
+                      />
+                      <StatItem
+                        label="P/E Ratio"
+                        value={fund?.peRatio != null ? fund.peRatio.toFixed(2) : '--'}
+                      />
+                      <StatItem
+                        label="EPS"
+                        value={fund?.eps != null ? formatCurrency(fund.eps) : '--'}
+                      />
+                      <StatItem
+                        label="Dividend Yield"
+                        value={
+                          fund?.dividendYield != null
+                            ? `${(fund.dividendYield * 100).toFixed(2)}%`
+                            : '--'
+                        }
+                      />
+                      <StatItem
+                        label="Beta"
+                        value={fund?.beta != null ? fund.beta.toFixed(2) : '--'}
+                      />
+                      <StatItem
+                        label="Sector"
+                        value={fund?.sector ?? '--'}
+                      />
+                      <StatItem
+                        label="Forward P/E"
+                        value={fund?.forwardPE != null ? fund.forwardPE.toFixed(2) : '--'}
+                      />
+                      <StatItem
+                        label="Profit Margin"
+                        value={
+                          fund?.profitMargin != null
+                            ? `${(fund.profitMargin * 100).toFixed(1)}%`
+                            : '--'
+                        }
+                      />
+                      <StatItem
+                        label="Revenue Growth"
+                        value={
+                          fund?.revenueGrowth != null
+                            ? `${(fund.revenueGrowth * 100).toFixed(1)}%`
+                            : '--'
+                        }
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* Fundamentals tab */}
+                {researchTab === 'fundamentals' && (
+                  <FundamentalsPanel fundamentals={fund} />
+                )}
+              </GlowCard>
+            </motion.div>
+          </div>
+
+          {/* RIGHT COLUMN -- Trade form */}
+          <motion.div variants={fadeUp} className="lg:sticky lg:top-6 lg:self-start">
             <GlowCard glow="cyan" className="space-y-5">
               <p className="text-sm font-semibold text-white">Place Order</p>
 
@@ -282,9 +459,7 @@ export default function TradePage({ params }: TradePageProps) {
 
               {/* Order type */}
               <div>
-                <label className="mb-1.5 block text-xs text-gray-500">
-                  Order Type
-                </label>
+                <label className="mb-1.5 block text-xs text-gray-500">Order Type</label>
                 <select
                   value={orderType}
                   onChange={(e) => setOrderType(e.target.value as OrderType)}
@@ -302,9 +477,7 @@ export default function TradePage({ params }: TradePageProps) {
 
               {/* Quantity */}
               <div>
-                <label className="mb-1.5 block text-xs text-gray-500">
-                  Quantity
-                </label>
+                <label className="mb-1.5 block text-xs text-gray-500">Quantity</label>
                 <input
                   type="number"
                   min={0}
@@ -320,16 +493,14 @@ export default function TradePage({ params }: TradePageProps) {
                 />
               </div>
 
-              {/* Limit price (for limit orders) */}
+              {/* Limit price */}
               {orderType === 'limit' && (
                 <motion.div
                   initial={{ opacity: 0, height: 0 }}
                   animate={{ opacity: 1, height: 'auto' }}
                   exit={{ opacity: 0, height: 0 }}
                 >
-                  <label className="mb-1.5 block text-xs text-gray-500">
-                    Limit Price
-                  </label>
+                  <label className="mb-1.5 block text-xs text-gray-500">Limit Price</label>
                   <input
                     type="number"
                     min={0}
@@ -346,16 +517,14 @@ export default function TradePage({ params }: TradePageProps) {
                 </motion.div>
               )}
 
-              {/* Stop price (for stop orders) */}
+              {/* Stop price */}
               {orderType === 'stop' && (
                 <motion.div
                   initial={{ opacity: 0, height: 0 }}
                   animate={{ opacity: 1, height: 'auto' }}
                   exit={{ opacity: 0, height: 0 }}
                 >
-                  <label className="mb-1.5 block text-xs text-gray-500">
-                    Stop Price
-                  </label>
+                  <label className="mb-1.5 block text-xs text-gray-500">Stop Price</label>
                   <input
                     type="number"
                     min={0}
@@ -375,9 +544,7 @@ export default function TradePage({ params }: TradePageProps) {
               {/* Order summary */}
               <div className="rounded-lg border border-[#1a1a2e] bg-[#0a0a14] px-4 py-3">
                 <div className="flex items-center justify-between text-xs text-gray-500">
-                  <span>
-                    {side === 'buy' ? 'Estimated Cost' : 'Estimated Proceeds'}
-                  </span>
+                  <span>{side === 'buy' ? 'Estimated Cost' : 'Estimated Proceeds'}</span>
                   <span className="font-mono text-sm text-white">
                     {formatCurrency(estimatedTotal)}
                   </span>
@@ -385,9 +552,7 @@ export default function TradePage({ params }: TradePageProps) {
                 {side === 'buy' && (
                   <div className="mt-1 flex items-center justify-between text-xs text-gray-600">
                     <span>Cash Available</span>
-                    <span className="font-mono">
-                      {formatCurrency(session.portfolio.cash)}
-                    </span>
+                    <span className="font-mono">{formatCurrency(session.portfolio.cash)}</span>
                   </div>
                 )}
                 {side === 'sell' && position && (
@@ -407,8 +572,7 @@ export default function TradePage({ params }: TradePageProps) {
                   qty <= 0 ||
                   currentPrice === 0 ||
                   (side === 'buy' && estimatedTotal > session.portfolio.cash) ||
-                  (side === 'sell' &&
-                    (!position || qty > position.quantity))
+                  (side === 'sell' && (!position || qty > position.quantity))
                 }
                 className="w-full"
               >
@@ -418,26 +582,9 @@ export default function TradePage({ params }: TradePageProps) {
           </motion.div>
         </div>
 
-        {/* Toast notification */}
-        <AnimatePresence>
-          {toast && (
-            <motion.div
-              initial={{ opacity: 0, y: 40 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: 40 }}
-              className={cn(
-                'fixed bottom-6 right-6 z-50 rounded-lg border px-5 py-3 text-sm font-medium shadow-lg',
-                toast.startsWith('Error')
-                  ? 'border-rose-500/30 bg-rose-500/10 text-rose-400'
-                  : 'border-cyan-500/30 bg-cyan-500/10 text-cyan-400',
-              )}
-            >
-              {toast}
-            </motion.div>
-          )}
-        </AnimatePresence>
-
-        {/* Recent orders for this symbol */}
+        {/* ---------------------------------------------------------------- */}
+        {/* Recent Orders                                                    */}
+        {/* ---------------------------------------------------------------- */}
         {symbolOrders.length > 0 && (
           <motion.div variants={fadeUp}>
             <GlowCard glow="none">
@@ -458,10 +605,7 @@ export default function TradePage({ params }: TradePageProps) {
                   </thead>
                   <tbody>
                     {symbolOrders.map((order) => (
-                      <tr
-                        key={order.id}
-                        className="border-b border-[#1a1a2e]/50"
-                      >
+                      <tr key={order.id} className="border-b border-[#1a1a2e]/50">
                         <td className="py-2 pr-4 text-xs text-gray-500">
                           {new Date(order.createdAt).toLocaleTimeString()}
                         </td>
@@ -469,17 +613,13 @@ export default function TradePage({ params }: TradePageProps) {
                           <span
                             className={cn(
                               'text-xs font-semibold uppercase',
-                              order.side === 'buy'
-                                ? 'text-emerald-400'
-                                : 'text-rose-400',
+                              order.side === 'buy' ? 'text-emerald-400' : 'text-rose-400',
                             )}
                           >
                             {order.side}
                           </span>
                         </td>
-                        <td className="py-2 pr-4 text-xs text-gray-400">
-                          {order.type}
-                        </td>
+                        <td className="py-2 pr-4 text-xs text-gray-400">{order.type}</td>
                         <td className="py-2 pr-4 text-right tabular-nums text-gray-300">
                           {order.quantity}
                         </td>
@@ -511,7 +651,39 @@ export default function TradePage({ params }: TradePageProps) {
             </GlowCard>
           </motion.div>
         )}
+
+        {/* Toast */}
+        <AnimatePresence>
+          {toast && (
+            <motion.div
+              initial={{ opacity: 0, y: 40 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 40 }}
+              className={cn(
+                'fixed bottom-6 right-6 z-50 rounded-lg border px-5 py-3 text-sm font-medium shadow-lg',
+                toast.startsWith('Error')
+                  ? 'border-rose-500/30 bg-rose-500/10 text-rose-400'
+                  : 'border-cyan-500/30 bg-cyan-500/10 text-cyan-400',
+              )}
+            >
+              {toast}
+            </motion.div>
+          )}
+        </AnimatePresence>
       </motion.div>
     </AppShell>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// StatItem helper
+// ---------------------------------------------------------------------------
+
+function StatItem({ label, value }: { label: string; value: string }) {
+  return (
+    <div>
+      <p className="text-xs text-gray-500">{label}</p>
+      <p className="text-sm font-medium tabular-nums text-gray-200">{value}</p>
+    </div>
   );
 }

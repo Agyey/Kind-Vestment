@@ -7,6 +7,7 @@ import { motion } from 'framer-motion';
 import {
   AreaChart,
   Area,
+  Line,
   XAxis,
   YAxis,
   Tooltip,
@@ -14,6 +15,7 @@ import {
   PieChart,
   Pie,
   Cell,
+  Legend,
 } from 'recharts';
 import { AppShell } from '@/components/layout/AppShell';
 import { GlowCard } from '@/components/ui/GlowCard';
@@ -50,17 +52,6 @@ const fadeUp = {
   show: { opacity: 1, y: 0, transition: { duration: 0.4, ease: 'easeOut' as const } },
 };
 
-// Generate mock sparkline data for a position
-function mockSparkline(seed: number): number[] {
-  const points: number[] = [];
-  let val = seed;
-  for (let i = 0; i < 20; i++) {
-    val += (Math.random() - 0.48) * seed * 0.02;
-    points.push(val);
-  }
-  return points;
-}
-
 export default function PortfolioDashboardPage() {
   const router = useRouter();
   const session = usePortfolioStore((s) => s.session);
@@ -70,6 +61,7 @@ export default function PortfolioDashboardPage() {
   const takeSnapshot = usePortfolioStore((s) => s.takeSnapshot);
   const fetchQuotes = useMarketStore((s) => s.fetchQuotes);
   const quotes = useMarketStore((s) => s.quotes);
+  const historicalCache = useMarketStore((s) => s.historicalCache);
 
   // Redirect if no session
   useEffect(() => {
@@ -114,6 +106,20 @@ export default function PortfolioDashboardPage() {
     return () => clearInterval(snap);
   }, [session, takeSnapshot]);
 
+  // Fetch historical data for sparklines and benchmark
+  useEffect(() => {
+    if (!session) return;
+    const symbols = session.portfolio.positions.map((p) => p.symbol);
+    const threeMonthsAgo = new Date();
+    threeMonthsAgo.setMonth(threeMonthsAgo.getMonth() - 3);
+    const from = threeMonthsAgo.toISOString().split('T')[0];
+    const to = new Date().toISOString().split('T')[0];
+    // Fetch historical data for each position symbol + SPY benchmark
+    [...symbols, 'SPY'].forEach((symbol) => {
+      useMarketStore.getState().fetchHistorical(symbol, from, to);
+    });
+  }, [session?.portfolio.positions.length]); // eslint-disable-line react-hooks/exhaustive-deps
+
   if (!session) return null;
 
   const { portfolio, snapshots } = session;
@@ -131,11 +137,27 @@ export default function PortfolioDashboardPage() {
     value: Math.abs(p.marketValue),
   }));
 
-  // Area chart data from snapshots
-  const chartData = snapshots.map((s) => ({
-    date: s.date,
-    value: s.totalValue,
-  }));
+  // Area chart data from snapshots, with SPY benchmark overlay
+  const spyCached = Object.entries(historicalCache).find(([key]) =>
+    key.startsWith('SPY'),
+  );
+  const spyBars = spyCached ? spyCached[1] : null;
+
+  const chartData = snapshots.map((s) => {
+    const entry: { date: string; value: number; spy?: number } = {
+      date: s.date,
+      value: s.totalValue,
+    };
+    // Normalize SPY to portfolio's starting value for visual comparison
+    if (spyBars && spyBars.length > 0 && snapshots.length > 0) {
+      const startValue = snapshots[0].totalValue;
+      const spyStart = spyBars[0].close;
+      // Find the SPY bar closest to this snapshot date
+      const spyBar = spyBars.find((b) => b.date >= s.date) ?? spyBars[spyBars.length - 1];
+      entry.spy = startValue * (spyBar.close / spyStart);
+    }
+    return entry;
+  });
 
   return (
     <AppShell>
@@ -302,6 +324,24 @@ export default function PortfolioDashboardPage() {
                     stroke="#00f0ff"
                     strokeWidth={2}
                     fill="url(#portfolioGrad)"
+                    name="Portfolio"
+                  />
+                  {chartData.some((d) => d.spy != null) && (
+                    <Line
+                      type="monotone"
+                      dataKey="spy"
+                      stroke="#a855f7"
+                      strokeWidth={1.5}
+                      strokeDasharray="4 3"
+                      dot={false}
+                      name="SPY Benchmark"
+                    />
+                  )}
+                  <Legend
+                    verticalAlign="top"
+                    align="right"
+                    iconSize={10}
+                    wrapperStyle={{ fontSize: 11, color: '#9ca3af' }}
                   />
                 </AreaChart>
               </ResponsiveContainer>
@@ -384,6 +424,23 @@ export default function PortfolioDashboardPage() {
                 <tbody>
                   {positions.map((pos) => {
                     const isProfit = pos.unrealizedPnL >= 0;
+                    // Use real historical data for sparklines when available
+                    const cached = Object.entries(historicalCache).find(
+                      ([key]) => key.startsWith(pos.symbol + ':'),
+                    );
+                    const cachedBars = cached ? cached[1] : null;
+                    const sparkData =
+                      cachedBars && cachedBars.length > 0
+                        ? cachedBars.slice(-20).map((b) => b.close)
+                        : Array.from({ length: 20 }, (_, i) => {
+                            // Generate a reasonable trend from cost basis to current price
+                            const t = i / 19;
+                            return (
+                              pos.averageCostBasis +
+                              (pos.currentPrice - pos.averageCostBasis) * t +
+                              (Math.random() - 0.5) * pos.currentPrice * 0.01
+                            );
+                          });
                     return (
                       <tr
                         key={pos.symbol}
@@ -426,7 +483,7 @@ export default function PortfolioDashboardPage() {
                         </td>
                         <td className="py-3">
                           <Sparkline
-                            data={mockSparkline(pos.currentPrice)}
+                            data={sparkData}
                             color={isProfit ? '#22c55e' : '#f43f5e'}
                             width={72}
                             height={20}

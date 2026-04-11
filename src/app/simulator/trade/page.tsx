@@ -4,12 +4,15 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { motion } from 'framer-motion';
+import { subDays, format } from 'date-fns';
 import { AppShell } from '@/components/layout/AppShell';
 import { GlowCard } from '@/components/ui/GlowCard';
 import { LoadingSpinner } from '@/components/ui/LoadingSpinner';
+import { MiniSparkline } from '@/components/charts/PriceLineChart';
 import { useMarketStore } from '@/stores/useMarketStore';
 import { usePortfolioStore } from '@/stores/usePortfolioStore';
 import { cn } from '@/lib/cn';
+import type { OHLCVBar } from '@/types';
 
 const POPULAR_TICKERS = [
   { symbol: 'AAPL', name: 'Apple Inc.' },
@@ -37,15 +40,33 @@ const fadeUp = {
   show: { opacity: 1, y: 0, transition: { duration: 0.4, ease: 'easeOut' as const } },
 };
 
+const TRENDING_SYMBOLS = ['SPY', 'AAPL', 'BTC-USD'];
+
 export default function TradeSearchPage() {
   const router = useRouter();
   const session = usePortfolioStore((s) => s.session);
   const searchAssets = useMarketStore((s) => s.searchAssets);
   const searchResults = useMarketStore((s) => s.searchResults);
   const isSearching = useMarketStore((s) => s.isSearching);
+  const fetchHistorical = useMarketStore((s) => s.fetchHistorical);
 
   const [query, setQuery] = useState('');
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [sparklines, setSparklines] = useState<Record<string, OHLCVBar[]>>({});
+
+  // Load sparkline data for popular assets
+  useEffect(() => {
+    const today = new Date();
+    const from = format(subDays(today, 30), 'yyyy-MM-dd');
+    const to = format(today, 'yyyy-MM-dd');
+
+    POPULAR_TICKERS.forEach(async (ticker) => {
+      const data = await fetchHistorical(ticker.symbol, from, to);
+      if (data.length > 0) {
+        setSparklines((prev) => ({ ...prev, [ticker.symbol]: data }));
+      }
+    });
+  }, [fetchHistorical]);
 
   // Redirect if no session
   useEffect(() => {
@@ -204,7 +225,7 @@ export default function TradeSearchPage() {
                 onClick={() =>
                   router.push(`/simulator/trade/${ticker.symbol}`)
                 }
-                className="flex flex-col items-center gap-1.5 py-4 transition-all hover:border-cyan-500/30 hover:bg-cyan-500/[0.03]"
+                className="flex flex-col items-center gap-1 py-3 transition-all hover:border-cyan-500/30 hover:bg-cyan-500/[0.03]"
               >
                 <span className="font-mono text-sm font-bold text-cyan-400">
                   {ticker.symbol}
@@ -212,6 +233,13 @@ export default function TradeSearchPage() {
                 <span className="text-center text-[11px] leading-tight text-gray-500">
                   {ticker.name}
                 </span>
+                {sparklines[ticker.symbol] && (
+                  <MiniSparkline
+                    data={sparklines[ticker.symbol]}
+                    height={40}
+                    className="mt-1 w-full px-1"
+                  />
+                )}
               </GlowCard>
             ))}
           </div>

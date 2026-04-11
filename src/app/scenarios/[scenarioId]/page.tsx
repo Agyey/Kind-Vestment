@@ -1,19 +1,31 @@
 'use client';
 
-import { useState, useEffect, useRef, useCallback, use } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo, use } from 'react';
 import { useRouter } from 'next/navigation';
 import { motion, AnimatePresence } from 'framer-motion';
+import {
+  AreaChart,
+  Area,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  ResponsiveContainer,
+} from 'recharts';
 import { AppShell } from '@/components/layout/AppShell';
 import { GlowCard } from '@/components/ui/GlowCard';
 import { NeonButton } from '@/components/ui/NeonButton';
 import { CyberpunkBadge } from '@/components/ui/CyberpunkBadge';
 import { ProgressBar } from '@/components/ui/ProgressBar';
+import { LoadingSpinner } from '@/components/ui/LoadingSpinner';
 import { ScenarioBriefing } from '@/components/education/ScenarioBriefing';
 import { FundamentalsPanel } from '@/components/education/FundamentalsPanel';
 import { CoachCard } from '@/components/education/CoachCard';
 import { TutorialOverlay } from '@/components/tutorial/TutorialOverlay';
+import { SimulationDashboard } from '@/components/charts/SimulationDashboard';
 import { SCENARIOS as SCENARIOS_V2 } from '@/data/scenarios/index';
 import { SCENARIOS as SCENARIOS_V1 } from '@/data/scenarios';
+import { TUTORIAL_SCENARIO } from '@/data/tutorial';
 import { SCENARIO_FUNDAMENTALS } from '@/data/fundamentals-snapshots';
 import { useScenarioStore } from '@/stores/useScenarioStore';
 import { usePortfolioStore } from '@/stores/usePortfolioStore';
@@ -24,15 +36,20 @@ import { formatCurrency, formatPercent } from '@/lib/format';
 import { cn } from '@/lib/cn';
 import type { PlaybackSpeed, OHLCVBar } from '@/types';
 
-type PageState = 'intro' | 'playing' | 'paused' | 'ended';
+type PageState = 'intro' | 'loading' | 'playing' | 'paused' | 'ended';
+type GameTab = 'portfolio' | 'charts' | 'research';
 
 const SPEEDS: PlaybackSpeed[] = [1, 2, 5, 10];
 
-/** Look up a scenario by ID across both data files */
+/** Look up a scenario by ID across both data files and the tutorial scenario */
 function findScenario(id: string) {
+  if (TUTORIAL_SCENARIO && (TUTORIAL_SCENARIO as { id?: string }).id === id) {
+    return TUTORIAL_SCENARIO;
+  }
   return SCENARIOS_V2.find((s) => s.id === id) ?? SCENARIOS_V1.find((s) => s.id === id);
 }
 
+/** Generate mock price data as a fallback when API fetch fails */
 function generateMockPriceData(
   symbols: string[],
   startDate: string,
@@ -70,6 +87,36 @@ function generateMockPriceData(
   return data;
 }
 
+/** Fetch REAL historical price data from /api/market/historical, with mock fallback */
+async function fetchRealPriceData(
+  symbols: string[],
+  startDate: string,
+  endDate: string,
+): Promise<Record<string, OHLCVBar[]>> {
+  const data: Record<string, OHLCVBar[]> = {};
+  const promises = symbols.map(async (symbol) => {
+    try {
+      const res = await fetch(
+        `/api/market/historical?symbol=${symbol}&from=${startDate}&to=${endDate}&interval=1d`,
+      );
+      if (res.ok) {
+        const bars = await res.json();
+        if (Array.isArray(bars) && bars.length > 0) {
+          data[symbol] = bars;
+          return;
+        }
+      }
+    } catch {
+      // Fall through to mock
+    }
+    // Fallback: generate mock for this one symbol
+    const fallback = generateMockPriceData([symbol], startDate, endDate);
+    data[symbol] = fallback[symbol] ?? [];
+  });
+  await Promise.all(promises);
+  return data;
+}
+
 export default function ScenarioPlayPage({
   params,
 }: {
@@ -86,14 +133,13 @@ export default function ScenarioPlayPage({
   const coachStore = useCoachStore();
 
   const [pageState, setPageState] = useState<PageState>('intro');
+  const [activeTab, setActiveTab] = useState<GameTab>('portfolio');
   const [tradeSymbol, setTradeSymbol] = useState('');
   const [tradeQuantity, setTradeQuantity] = useState('');
   const [tradeSide, setTradeSide] = useState<'buy' | 'sell'>('buy');
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  // ---- BUG FIX: Reset scenario store on mount / scenarioId change ----
-  // This prevents stale playbackState from a previous scenario from
-  // auto-advancing pageState to 'playing' or 'ended'.
+  // ---- Reset scenario store on mount / scenarioId change ----
   useEffect(() => {
     scenarioStore.reset();
     setPageState('intro');
@@ -113,11 +159,11 @@ export default function ScenarioPlayPage({
   useEffect(() => {
     if (pageState === 'ended' && scenario) {
       const timeout = setTimeout(() => {
-        router.push(`/scenarios/${scenario.id}/results`);
+        router.push(`/scenarios/${scenarioId}/results`);
       }, 500);
       return () => clearTimeout(timeout);
     }
-  }, [pageState, scenario, router]);
+  }, [pageState, scenario, scenarioId, router]);
 
   // Tick loop
   useEffect(() => {
@@ -156,8 +202,11 @@ export default function ScenarioPlayPage({
     };
   }, [scenarioStore.playbackState, scenarioStore.speed, scenario, scenarioStore, coachStore]);
 
-  const handleBeginScenario = useCallback(() => {
+  const handleBeginScenario = useCallback(async () => {
     if (!scenario) return;
+
+    // Show loading state while fetching real data
+    setPageState('loading');
 
     // Create portfolio session
     portfolioStore.createSession(
@@ -167,22 +216,22 @@ export default function ScenarioPlayPage({
       scenario.id,
     );
 
-    // Generate mock price data
-    const mockData = generateMockPriceData(
+    // Fetch REAL historical data from API
+    const priceData = await fetchRealPriceData(
       scenario.availableSymbols,
       scenario.historicalPeriod.startDate,
       scenario.historicalPeriod.endDate,
     );
 
-    // Load scenario into store
-    scenarioStore.loadScenario(scenario, mockData);
+    // Load scenario into store with real data
+    scenarioStore.loadScenario(scenario, priceData);
     setTradeSymbol(scenario.availableSymbols[0] ?? '');
 
     // Load fundamentals snapshot into market store
     const scenarioFundamentals =
-      scenario.fundamentalsSnapshots ?? SCENARIO_FUNDAMENTALS[scenarioId];
+      ('fundamentalsSnapshots' in scenario ? scenario.fundamentalsSnapshots : null) ?? SCENARIO_FUNDAMENTALS[scenarioId];
     if (scenarioFundamentals) {
-      useMarketStore.getState().setFundamentals(scenarioFundamentals);
+      useMarketStore.getState().setFundamentals(scenarioFundamentals as Record<string, import('@/types').StockFundamentals>);
     }
 
     // Start tutorial if this is a tutorial scenario
@@ -210,6 +259,34 @@ export default function ScenarioPlayPage({
     }
   }, [tradeSymbol, tradeQuantity, tradeSide, portfolioStore]);
 
+  // Build mini price chart data for the selected symbol up to current dayIndex
+  const miniChartData = useMemo(() => {
+    if (!tradeSymbol) return [];
+    const bars = scenarioStore.priceData[tradeSymbol];
+    if (!bars || bars.length === 0) return [];
+    const limit = Math.min(scenarioStore.dayIndex + 1, bars.length);
+    return bars.slice(0, limit).map((bar) => ({
+      date: bar.date,
+      price: bar.close,
+    }));
+  }, [tradeSymbol, scenarioStore.priceData, scenarioStore.dayIndex]);
+
+  // Build full price chart data for Research tab
+  const researchChartData = useMemo(() => {
+    if (!tradeSymbol) return [];
+    const bars = scenarioStore.priceData[tradeSymbol];
+    if (!bars || bars.length === 0) return [];
+    const limit = Math.min(scenarioStore.dayIndex + 1, bars.length);
+    return bars.slice(0, limit).map((bar) => ({
+      date: bar.date,
+      open: bar.open,
+      high: bar.high,
+      low: bar.low,
+      close: bar.close,
+      volume: bar.volume,
+    }));
+  }, [tradeSymbol, scenarioStore.priceData, scenarioStore.dayIndex]);
+
   // Not found
   if (!scenario) {
     return (
@@ -231,10 +308,38 @@ export default function ScenarioPlayPage({
     );
   }
 
+  // ------ LOADING STATE ------
+  if (pageState === 'loading') {
+    return (
+      <AppShell>
+        <div className="flex flex-col items-center justify-center min-h-[60vh] gap-6">
+          <LoadingSpinner size="lg" />
+          <motion.div
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.4, ease: 'easeOut' as const }}
+            className="text-center"
+          >
+            <h2 className="text-xl font-bold text-white mb-2">
+              Fetching Real Market Data
+            </h2>
+            <p className="text-cyan-400/70 text-sm font-mono">
+              Loading historical prices for {scenario.availableSymbols.length} symbols...
+            </p>
+            <p className="text-gray-500 text-xs mt-2">
+              {scenario.historicalPeriod.startDate} to {scenario.historicalPeriod.endDate}
+            </p>
+          </motion.div>
+        </div>
+      </AppShell>
+    );
+  }
+
   // ------ INTRO STATE ------
   if (pageState === 'intro') {
-    const briefingFundamentals =
-      scenario.fundamentalsSnapshots ?? SCENARIO_FUNDAMENTALS[scenarioId];
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const briefingFundamentals: Record<string, import('@/types').StockFundamentals> | undefined =
+      (('fundamentalsSnapshots' in scenario ? scenario.fundamentalsSnapshots : null) ?? SCENARIO_FUNDAMENTALS[scenarioId]) as any;
 
     return (
       <AppShell>
@@ -335,6 +440,12 @@ export default function ScenarioPlayPage({
   );
   const progress = totalDays > 0 ? scenarioStore.dayIndex / totalDays : 0;
 
+  const TABS: { key: GameTab; label: string }[] = [
+    { key: 'portfolio', label: 'Portfolio' },
+    { key: 'charts', label: 'Charts' },
+    { key: 'research', label: 'Research' },
+  ];
+
   return (
     <AppShell>
       <div className="relative p-4 lg:p-6 max-w-7xl mx-auto flex flex-col gap-4 min-h-[calc(100vh-3.5rem)]">
@@ -391,114 +502,415 @@ export default function ScenarioPlayPage({
           </div>
         </GlowCard>
 
+        {/* Tab navigation */}
+        <div className="flex gap-1 border-b border-white/10 pb-0">
+          {TABS.map((tab) => (
+            <button
+              key={tab.key}
+              onClick={() => setActiveTab(tab.key)}
+              className={cn(
+                'px-4 py-2 text-xs font-medium uppercase tracking-wider rounded-t-lg transition-all border border-b-0',
+                activeTab === tab.key
+                  ? 'bg-white/[0.04] text-cyan-400 border-cyan-500/30'
+                  : 'bg-transparent text-gray-500 border-transparent hover:text-gray-300 hover:bg-white/[0.02]',
+              )}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
         {/* Main area */}
         <div className="flex-1 grid grid-cols-1 lg:grid-cols-5 gap-4">
-          {/* Left: Portfolio view */}
+          {/* Left panel: Tab content */}
           <div className="lg:col-span-3 flex flex-col gap-4">
-            <GlowCard glow="green" className="p-4">
-              <h2 className="text-xs uppercase tracking-wider text-gray-500 mb-3">
-                Portfolio Overview
-              </h2>
+            <AnimatePresence mode="wait">
+              {/* ===== PORTFOLIO TAB ===== */}
+              {activeTab === 'portfolio' && (
+                <motion.div
+                  key="portfolio"
+                  initial={{ opacity: 0, x: -10 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  exit={{ opacity: 0, x: 10 }}
+                  transition={{ duration: 0.2, ease: 'easeOut' as const }}
+                >
+                  <GlowCard glow="green" className="p-4">
+                    <h2 className="text-xs uppercase tracking-wider text-gray-500 mb-3">
+                      Portfolio Overview
+                    </h2>
 
-              <div className="grid grid-cols-3 gap-4 mb-4">
-                <div>
-                  <span className="text-[10px] text-gray-500 uppercase">
-                    Total Value
-                  </span>
-                  <p className="text-lg font-bold text-white tabular-nums">
-                    {formatCurrency(portfolio?.totalValue ?? 0)}
-                  </p>
-                </div>
-                <div>
-                  <span className="text-[10px] text-gray-500 uppercase">
-                    Cash
-                  </span>
-                  <p className="text-lg font-bold text-emerald-400 tabular-nums">
-                    {formatCurrency(portfolio?.cash ?? 0)}
-                  </p>
-                </div>
-                <div>
-                  <span className="text-[10px] text-gray-500 uppercase">
-                    P&L
-                  </span>
-                  <p
-                    className={cn(
-                      'text-lg font-bold tabular-nums',
-                      (portfolio?.totalPnL ?? 0) >= 0
-                        ? 'text-emerald-400'
-                        : 'text-rose-400',
-                    )}
-                  >
-                    {formatCurrency(portfolio?.totalPnL ?? 0)} (
-                    {formatPercent(portfolio?.totalPnLPercent ?? 0)})
-                  </p>
-                </div>
-              </div>
-
-              {/* Positions */}
-              {portfolio && portfolio.positions.length > 0 ? (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-sm">
-                    <thead>
-                      <tr className="text-[10px] uppercase tracking-wider text-gray-500 border-b border-white/5">
-                        <th className="text-left py-2 pr-4">Symbol</th>
-                        <th className="text-right py-2 pr-4">Qty</th>
-                        <th className="text-right py-2 pr-4">Price</th>
-                        <th className="text-right py-2 pr-4">Value</th>
-                        <th className="text-right py-2">P&L</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {portfolio.positions.map((pos) => (
-                        <tr
-                          key={pos.symbol}
-                          className="border-b border-white/5 hover:bg-white/[0.02]"
+                    <div className="grid grid-cols-3 gap-4 mb-4">
+                      <div>
+                        <span className="text-[10px] text-gray-500 uppercase">
+                          Total Value
+                        </span>
+                        <p className="text-lg font-bold text-white tabular-nums">
+                          {formatCurrency(portfolio?.totalValue ?? 0)}
+                        </p>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-gray-500 uppercase">
+                          Cash
+                        </span>
+                        <p className="text-lg font-bold text-emerald-400 tabular-nums">
+                          {formatCurrency(portfolio?.cash ?? 0)}
+                        </p>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-gray-500 uppercase">
+                          P&L
+                        </span>
+                        <p
+                          className={cn(
+                            'text-lg font-bold tabular-nums',
+                            (portfolio?.totalPnL ?? 0) >= 0
+                              ? 'text-emerald-400'
+                              : 'text-rose-400',
+                          )}
                         >
-                          <td className="py-2 pr-4 font-mono font-medium text-cyan-400">
-                            {pos.symbol}
-                          </td>
-                          <td className="py-2 pr-4 text-right text-gray-300 tabular-nums">
-                            {pos.quantity}
-                          </td>
-                          <td className="py-2 pr-4 text-right text-gray-300 tabular-nums">
-                            {formatCurrency(pos.currentPrice)}
-                          </td>
-                          <td className="py-2 pr-4 text-right text-gray-300 tabular-nums">
-                            {formatCurrency(pos.marketValue)}
-                          </td>
-                          <td
-                            className={cn(
-                              'py-2 text-right tabular-nums font-medium',
-                              pos.unrealizedPnL >= 0
-                                ? 'text-emerald-400'
-                                : 'text-rose-400',
-                            )}
-                          >
-                            {formatPercent(pos.unrealizedPnLPercent)}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              ) : (
-                <p className="text-sm text-gray-500 italic">
-                  No open positions. Place your first trade!
-                </p>
+                          {formatCurrency(portfolio?.totalPnL ?? 0)} (
+                          {formatPercent(portfolio?.totalPnLPercent ?? 0)})
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Positions */}
+                    {portfolio && portfolio.positions.length > 0 ? (
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-sm">
+                          <thead>
+                            <tr className="text-[10px] uppercase tracking-wider text-gray-500 border-b border-white/5">
+                              <th className="text-left py-2 pr-4">Symbol</th>
+                              <th className="text-right py-2 pr-4">Qty</th>
+                              <th className="text-right py-2 pr-4">Price</th>
+                              <th className="text-right py-2 pr-4">Value</th>
+                              <th className="text-right py-2">P&L</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {portfolio.positions.map((pos) => (
+                              <tr
+                                key={pos.symbol}
+                                className="border-b border-white/5 hover:bg-white/[0.02] cursor-pointer"
+                                onClick={() => setTradeSymbol(pos.symbol)}
+                              >
+                                <td className="py-2 pr-4 font-mono font-medium text-cyan-400">
+                                  {pos.symbol}
+                                </td>
+                                <td className="py-2 pr-4 text-right text-gray-300 tabular-nums">
+                                  {pos.quantity}
+                                </td>
+                                <td className="py-2 pr-4 text-right text-gray-300 tabular-nums">
+                                  {formatCurrency(pos.currentPrice)}
+                                </td>
+                                <td className="py-2 pr-4 text-right text-gray-300 tabular-nums">
+                                  {formatCurrency(pos.marketValue)}
+                                </td>
+                                <td
+                                  className={cn(
+                                    'py-2 text-right tabular-nums font-medium',
+                                    pos.unrealizedPnL >= 0
+                                      ? 'text-emerald-400'
+                                      : 'text-rose-400',
+                                  )}
+                                >
+                                  {formatPercent(pos.unrealizedPnLPercent)}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : (
+                      <p className="text-sm text-gray-500 italic">
+                        No open positions. Place your first trade!
+                      </p>
+                    )}
+                  </GlowCard>
+                </motion.div>
               )}
-            </GlowCard>
+
+              {/* ===== CHARTS TAB ===== */}
+              {activeTab === 'charts' && (
+                <motion.div
+                  key="charts"
+                  initial={{ opacity: 0, x: -10 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  exit={{ opacity: 0, x: 10 }}
+                  transition={{ duration: 0.2, ease: 'easeOut' as const }}
+                >
+                  <SimulationDashboard className="p-4" />
+                </motion.div>
+              )}
+
+              {/* ===== RESEARCH TAB ===== */}
+              {activeTab === 'research' && (
+                <motion.div
+                  key="research"
+                  initial={{ opacity: 0, x: -10 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  exit={{ opacity: 0, x: 10 }}
+                  transition={{ duration: 0.2, ease: 'easeOut' as const }}
+                  className="space-y-4"
+                >
+                  {/* Symbol selector for research */}
+                  <GlowCard glow="cyan" className="p-4">
+                    <div className="flex items-center gap-3 mb-4">
+                      <h2 className="text-xs uppercase tracking-wider text-gray-500">
+                        Research
+                      </h2>
+                      <select
+                        value={tradeSymbol}
+                        onChange={(e) => setTradeSymbol(e.target.value)}
+                        className="bg-[#0a0a14] border border-gray-700 rounded-lg px-3 py-1.5 text-sm text-white font-mono focus:border-cyan-500/50 focus:outline-none"
+                      >
+                        {scenario.availableSymbols.map((sym) => (
+                          <option key={sym} value={sym}>
+                            {sym}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {/* Historical price line chart */}
+                    {researchChartData.length > 0 ? (
+                      <div className="w-full h-72">
+                        <ResponsiveContainer width="100%" height="100%">
+                          <AreaChart
+                            data={researchChartData}
+                            margin={{ top: 8, right: 16, left: 8, bottom: 0 }}
+                          >
+                            <defs>
+                              <linearGradient
+                                id="researchGradient"
+                                x1="0"
+                                y1="0"
+                                x2="0"
+                                y2="1"
+                              >
+                                <stop
+                                  offset="0%"
+                                  stopColor="#00f0ff"
+                                  stopOpacity={0.25}
+                                />
+                                <stop
+                                  offset="100%"
+                                  stopColor="#00f0ff"
+                                  stopOpacity={0.02}
+                                />
+                              </linearGradient>
+                            </defs>
+                            <CartesianGrid
+                              strokeDasharray="3 3"
+                              stroke="#ffffff10"
+                              vertical={false}
+                            />
+                            <XAxis
+                              dataKey="date"
+                              tickFormatter={(d: string) => {
+                                const dt = new Date(d + 'T00:00:00');
+                                return dt.toLocaleDateString('en-US', {
+                                  month: 'short',
+                                  day: 'numeric',
+                                });
+                              }}
+                              stroke="#666"
+                              tick={{ fill: '#888', fontSize: 11 }}
+                              axisLine={{ stroke: '#333' }}
+                              tickLine={false}
+                              interval="preserveStartEnd"
+                            />
+                            <YAxis
+                              stroke="#666"
+                              tick={{ fill: '#888', fontSize: 11 }}
+                              axisLine={false}
+                              tickLine={false}
+                              tickFormatter={(v: number) =>
+                                `$${v.toFixed(0)}`
+                              }
+                              domain={['auto', 'auto']}
+                            />
+                            <Tooltip
+                              contentStyle={{
+                                backgroundColor: '#0d0d1a',
+                                border: '1px solid #1a1a2e',
+                                borderRadius: '8px',
+                                color: '#fff',
+                                fontSize: '12px',
+                              }}
+                              labelFormatter={(label) => {
+                                const dt = new Date(label + 'T00:00:00');
+                                return dt.toLocaleDateString('en-US', {
+                                  month: 'short',
+                                  day: 'numeric',
+                                  year: 'numeric',
+                                });
+                              }}
+                              formatter={(value: any) => [
+                                `$${value.toFixed(2)}`,
+                                'Close',
+                              ]}
+                            />
+                            <Area
+                              type="monotone"
+                              dataKey="close"
+                              stroke="#00f0ff"
+                              strokeWidth={2}
+                              fill="url(#researchGradient)"
+                              dot={false}
+                              activeDot={{
+                                r: 4,
+                                fill: '#00f0ff',
+                                stroke: '#0d0d1a',
+                                strokeWidth: 2,
+                              }}
+                            />
+                          </AreaChart>
+                        </ResponsiveContainer>
+                      </div>
+                    ) : (
+                      <div className="flex items-center justify-center h-48 text-gray-500 text-sm">
+                        No price data available for {tradeSymbol}
+                      </div>
+                    )}
+
+                    {/* Volume info */}
+                    {researchChartData.length > 0 && (
+                      <div className="mt-3 flex items-center gap-6 text-xs text-gray-400">
+                        <span>
+                          Open:{' '}
+                          <span className="text-white font-mono">
+                            {formatCurrency(
+                              researchChartData[researchChartData.length - 1]
+                                ?.open ?? 0,
+                            )}
+                          </span>
+                        </span>
+                        <span>
+                          High:{' '}
+                          <span className="text-emerald-400 font-mono">
+                            {formatCurrency(
+                              researchChartData[researchChartData.length - 1]
+                                ?.high ?? 0,
+                            )}
+                          </span>
+                        </span>
+                        <span>
+                          Low:{' '}
+                          <span className="text-rose-400 font-mono">
+                            {formatCurrency(
+                              researchChartData[researchChartData.length - 1]
+                                ?.low ?? 0,
+                            )}
+                          </span>
+                        </span>
+                        <span>
+                          Close:{' '}
+                          <span className="text-cyan-400 font-mono">
+                            {formatCurrency(
+                              researchChartData[researchChartData.length - 1]
+                                ?.close ?? 0,
+                            )}
+                          </span>
+                        </span>
+                      </div>
+                    )}
+                  </GlowCard>
+
+                  {/* Fundamentals panel for researched symbol */}
+                  {tradeSymbol && fundamentals[tradeSymbol] && (
+                    <FundamentalsPanel
+                      fundamentals={fundamentals[tradeSymbol]}
+                    />
+                  )}
+                </motion.div>
+              )}
+            </AnimatePresence>
           </div>
 
-          {/* Right: Trade panel */}
+          {/* Right sidebar: Price chart + Trade panel + Events */}
           <div className="lg:col-span-2 flex flex-col gap-4">
-            {/* Fundamentals panel for selected symbol */}
-            {tradeSymbol && fundamentals[tradeSymbol] && (
-              <FundamentalsPanel
-                fundamentals={fundamentals[tradeSymbol]}
-                compact
-              />
+            {/* Mini price chart for selected symbol */}
+            {miniChartData.length > 1 && (
+              <GlowCard glow="cyan" className="p-3">
+                <div className="flex items-center justify-between mb-2">
+                  <h3 className="text-xs uppercase tracking-wider text-gray-500">
+                    {tradeSymbol} Price
+                  </h3>
+                  {miniChartData.length > 0 && (
+                    <span className="text-xs font-mono text-cyan-400">
+                      {formatCurrency(
+                        miniChartData[miniChartData.length - 1]?.price ?? 0,
+                      )}
+                    </span>
+                  )}
+                </div>
+                <div className="w-full h-28">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart
+                      data={miniChartData}
+                      margin={{ top: 4, right: 4, left: 4, bottom: 0 }}
+                    >
+                      <defs>
+                        <linearGradient
+                          id="miniGradient"
+                          x1="0"
+                          y1="0"
+                          x2="0"
+                          y2="1"
+                        >
+                          <stop
+                            offset="0%"
+                            stopColor="#00f0ff"
+                            stopOpacity={0.2}
+                          />
+                          <stop
+                            offset="100%"
+                            stopColor="#00f0ff"
+                            stopOpacity={0.01}
+                          />
+                        </linearGradient>
+                      </defs>
+                      <Area
+                        type="monotone"
+                        dataKey="price"
+                        stroke="#00f0ff"
+                        strokeWidth={1.5}
+                        fill="url(#miniGradient)"
+                        dot={false}
+                      />
+                      <Tooltip
+                        contentStyle={{
+                          backgroundColor: '#0d0d1a',
+                          border: '1px solid #1a1a2e',
+                          borderRadius: '6px',
+                          color: '#fff',
+                          fontSize: '11px',
+                          padding: '4px 8px',
+                        }}
+                        labelFormatter={(label) => String(label)}
+                        formatter={(value: any) => [
+                          `$${value.toFixed(2)}`,
+                          '',
+                        ]}
+                      />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                </div>
+              </GlowCard>
             )}
 
+            {/* Fundamentals panel for selected symbol (compact, in sidebar) */}
+            {activeTab !== 'research' &&
+              tradeSymbol &&
+              fundamentals[tradeSymbol] && (
+                <FundamentalsPanel
+                  fundamentals={fundamentals[tradeSymbol]}
+                  compact
+                />
+              )}
+
+            {/* Quick Trade */}
             <GlowCard glow="purple" className="p-4">
               <h2 className="text-xs uppercase tracking-wider text-gray-500 mb-3">
                 Quick Trade
@@ -597,7 +1009,10 @@ export default function ScenarioPlayPage({
             </GlowCard>
 
             {/* Event log */}
-            <GlowCard glow="none" className="p-4 flex-1 max-h-64 overflow-y-auto">
+            <GlowCard
+              glow="none"
+              className="p-4 flex-1 max-h-64 overflow-y-auto"
+            >
               <h2 className="text-xs uppercase tracking-wider text-gray-500 mb-3">
                 Event Feed
               </h2>
