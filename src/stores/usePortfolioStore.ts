@@ -50,6 +50,8 @@ interface SessionSummary {
 
 interface PortfolioState {
   session: SimulatorSession | null;
+  sessions: SimulatorSession[];
+  activeSessionId: string | null;
   allSessions: SessionSummary[];
 
   createSession: (
@@ -58,6 +60,8 @@ interface PortfolioState {
     principal: number,
     scenarioId?: string,
   ) => void;
+  switchSession: (id: string) => void;
+  deleteSession: (id: string) => void;
   placeOrder: (params: OrderParams) => Order;
   cancelOrder: (id: string) => void;
   evaluatePendingOrders: (
@@ -281,6 +285,8 @@ export const usePortfolioStore = create<PortfolioState>()(
   persist(
     (set, get) => ({
       session: null,
+      sessions: [],
+      activeSessionId: null,
       allSessions: [],
 
       createSession: (fundName, mode, principal, scenarioId?) => {
@@ -294,7 +300,37 @@ export const usePortfolioStore = create<PortfolioState>()(
           },
           orders: [], snapshots: [],
         };
-        set({ session: newSession });
+        const prevSessions = get().sessions;
+        set({
+          session: newSession,
+          sessions: [...prevSessions, newSession],
+          activeSessionId: newSession.id,
+        });
+      },
+
+      switchSession: (id: string) => {
+        const target = get().sessions.find((s) => s.id === id);
+        if (!target) return;
+        // Save current session state back to sessions array before switching
+        const currentSession = get().session;
+        const updatedSessions = currentSession
+          ? get().sessions.map((s) => (s.id === currentSession.id ? currentSession : s))
+          : get().sessions;
+        set({
+          session: target,
+          sessions: updatedSessions,
+          activeSessionId: id,
+        });
+      },
+
+      deleteSession: (id: string) => {
+        const filtered = get().sessions.filter((s) => s.id !== id);
+        const isActive = get().activeSessionId === id;
+        set({
+          sessions: filtered,
+          session: isActive ? (filtered[0] ?? null) : get().session,
+          activeSessionId: isActive ? (filtered[0]?.id ?? null) : get().activeSessionId,
+        });
       },
 
       placeOrder: (params: OrderParams): Order => {
@@ -493,7 +529,14 @@ export const usePortfolioStore = create<PortfolioState>()(
           id: session.id, fundName: session.fundName, mode: session.mode,
           createdAt: session.createdAt, finalValue: session.portfolio.totalValue,
         };
-        set({ session: null, allSessions: [...get().allSessions, summary] });
+        const remainingSessions = get().sessions.filter((s) => s.id !== session.id);
+        const nextSession = remainingSessions[0] ?? null;
+        set({
+          session: nextSession,
+          sessions: remainingSessions,
+          activeSessionId: nextSession?.id ?? null,
+          allSessions: [...get().allSessions, summary],
+        });
       },
 
       // ---- Margin System ----

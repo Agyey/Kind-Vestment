@@ -4,16 +4,24 @@ import { useEffect, useRef } from 'react';
 import { cn } from '@/lib/cn';
 import type { OHLCVBar } from '@/types';
 
+interface OverlayIndicator {
+  name: string;
+  data: { time: string; value: number }[];
+  color: string;
+}
+
 interface CandlestickChartProps {
   data: OHLCVBar[];
   height?: number;
   className?: string;
+  overlayIndicators?: OverlayIndicator[];
 }
 
 export function CandlestickChart({
   data,
   height = 400,
   className,
+  overlayIndicators,
 }: CandlestickChartProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<ReturnType<typeof import('lightweight-charts').createChart> | null>(null);
@@ -24,7 +32,7 @@ export function CandlestickChart({
     let disposed = false;
 
     async function init() {
-      const { createChart, CandlestickSeries, HistogramSeries } = await import(
+      const { createChart, CandlestickSeries, HistogramSeries, LineSeries } = await import(
         'lightweight-charts'
       );
 
@@ -118,6 +126,26 @@ export function CandlestickChart({
       }));
       volumeSeries.setData(volumeData);
 
+      // Overlay indicators (SMA, EMA, Bollinger bands, etc.)
+      if (overlayIndicators && overlayIndicators.length > 0) {
+        for (const indicator of overlayIndicators) {
+          if (indicator.data.length === 0) continue;
+          const lineSeries = chart.addSeries(LineSeries, {
+            color: indicator.color,
+            lineWidth: 1,
+            priceLineVisible: false,
+            lastValueVisible: false,
+            crosshairMarkerVisible: false,
+          });
+          lineSeries.setData(
+            indicator.data.map((pt) => ({
+              time: pt.time as string,
+              value: pt.value,
+            })),
+          );
+        }
+      }
+
       chart.timeScale().fitContent();
 
       // ResizeObserver for responsiveness
@@ -154,7 +182,7 @@ export function CandlestickChart({
         chartRef.current = null;
       }
     };
-  }, [data, height]);
+  }, [data, height, overlayIndicators]);
 
   // Loading skeleton
   if (data.length === 0) {
