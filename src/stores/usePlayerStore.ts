@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import { v4 as uuidv4 } from 'uuid';
+const generateId = () => crypto.randomUUID();
 import type {
   PlayerProfile,
   LeaderboardEntry,
@@ -42,7 +42,7 @@ interface PlayerState {
 
 function createDefaultProfile(): PlayerProfile {
   return {
-    id: uuidv4(),
+    id: generateId(),
     displayName: 'New Investor',
     level: 1,
     xp: 0,

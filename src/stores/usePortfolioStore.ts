@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import { v4 as uuidv4 } from 'uuid';
+const generateId = () => crypto.randomUUID();
 import type {
   SimulatorSession,
   SessionMode,
@@ -292,7 +292,7 @@ export const usePortfolioStore = create<PortfolioState>()(
 
       createSession: (fundName, mode, principal, scenarioId?) => {
         const newSession: SimulatorSession = {
-          id: uuidv4(), fundName, mode, scenarioId, createdAt: Date.now(),
+          id: generateId(), fundName, mode, scenarioId, createdAt: Date.now(),
           portfolio: {
             cash: principal, positions: [], totalValue: principal,
             totalPnL: 0, totalPnLPercent: 0, initialPrincipal: principal,
@@ -352,7 +352,7 @@ export const usePortfolioStore = create<PortfolioState>()(
         const currentPrice = quote?.price;
 
         const order: Order = {
-          id: uuidv4(), symbol: params.symbol, name: params.name,
+          id: generateId(), symbol: params.symbol, name: params.name,
           side: params.side, type: params.type, quantity: resolvedQuantity,
           limitPrice: params.limitPrice, stopPrice: params.stopPrice,
           status: 'pending', filledQuantity: 0, createdAt: Date.now(),
@@ -489,7 +489,7 @@ export const usePortfolioStore = create<PortfolioState>()(
 
           if (shouldClose) {
             const closeOrder: Order = {
-              id: uuidv4(), symbol: bracket.symbol, name: bracket.name,
+              id: generateId(), symbol: bracket.symbol, name: bracket.name,
               side: 'sell', type: 'market', quantity: pos.quantity,
               status: 'pending', filledQuantity: 0, createdAt: Date.now(), sessionId: session.id,
             };

@@ -2,17 +2,20 @@
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useState, useEffect } from 'react';
+import dynamic from 'next/dynamic';
 import { ToastContainer } from '@/components/ui/Toast';
-import { VestorWidget } from '@/components/mascot/VestorWidget';
-import { CommandPalette } from '@/components/ui/CommandPalette';
-import { InstallPrompt } from '@/components/pwa/InstallPrompt';
-import { OfflineIndicator } from '@/components/pwa/OfflineIndicator';
-import { FeedbackWidget } from '@/components/feedback/FeedbackWidget';
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
 import { initErrorTracking } from '@/lib/error-tracking';
 import { pruneOldData } from '@/lib/storage-monitor';
 import { useKeyboardShortcuts } from '@/lib/keyboard-shortcuts';
 import { useRewardAnimations } from '@/components/gamification/RewardAnimation';
+
+// Lazy-load non-critical widgets to reduce initial bundle size
+const VestorWidget = dynamic(() => import('@/components/mascot/VestorWidget').then(m => ({ default: m.VestorWidget })), { ssr: false });
+const CommandPalette = dynamic(() => import('@/components/ui/CommandPalette').then(m => ({ default: m.CommandPalette })), { ssr: false });
+const FeedbackWidget = dynamic(() => import('@/components/feedback/FeedbackWidget').then(m => ({ default: m.FeedbackWidget })), { ssr: false });
+const InstallPrompt = dynamic(() => import('@/components/pwa/InstallPrompt').then(m => ({ default: m.InstallPrompt })), { ssr: false });
+const OfflineIndicator = dynamic(() => import('@/components/pwa/OfflineIndicator').then(m => ({ default: m.OfflineIndicator })), { ssr: false });
 
 export function Providers({ children }: { children: React.ReactNode }) {
   const [queryClient] = useState(
