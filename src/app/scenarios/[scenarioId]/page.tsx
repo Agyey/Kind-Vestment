@@ -11,6 +11,7 @@ import {
   CartesianGrid,
   Tooltip,
   ResponsiveContainer,
+  ReferenceLine,
 } from 'recharts';
 import { AppShell } from '@/components/layout/AppShell';
 import { GlowCard } from '@/components/ui/GlowCard';
@@ -137,6 +138,8 @@ export default function ScenarioPlayPage({
   const [tradeSymbol, setTradeSymbol] = useState('');
   const [tradeQuantity, setTradeQuantity] = useState('');
   const [tradeSide, setTradeSide] = useState<'buy' | 'sell'>('buy');
+  const [preHistoryData, setPreHistoryData] = useState<Record<string, OHLCVBar[]>>({});
+  const [researchRange, setResearchRange] = useState<'scenario' | '1y-before' | '2y-before' | 'all'>('all');
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   // ---- Reset scenario store on mount / scenarioId change ----
@@ -223,6 +226,18 @@ export default function ScenarioPlayPage({
       scenario.historicalPeriod.endDate,
     );
 
+    // Fetch 2 years of pre-scenario historical data for the Research tab
+    const preStartDate = new Date(scenario.historicalPeriod.startDate);
+    preStartDate.setFullYear(preStartDate.getFullYear() - 2);
+    const preStart = preStartDate.toISOString().split('T')[0];
+    const preEnd = scenario.historicalPeriod.startDate;
+    const preData = await fetchRealPriceData(
+      scenario.availableSymbols,
+      preStart,
+      preEnd,
+    );
+    setPreHistoryData(preData);
+
     // Load scenario into store with real data
     scenarioStore.loadScenario(scenario, priceData);
     setTradeSymbol(scenario.availableSymbols[0] ?? '');
@@ -274,18 +289,39 @@ export default function ScenarioPlayPage({
   // Build full price chart data for Research tab
   const researchChartData = useMemo(() => {
     if (!tradeSymbol) return [];
-    const bars = scenarioStore.priceData[tradeSymbol];
-    if (!bars || bars.length === 0) return [];
-    const limit = Math.min(scenarioStore.dayIndex + 1, bars.length);
-    return bars.slice(0, limit).map((bar) => ({
+    const scenarioBars = scenarioStore.priceData[tradeSymbol] ?? [];
+    const limit = Math.min(scenarioStore.dayIndex + 1, scenarioBars.length);
+    const currentBars = scenarioBars.slice(0, limit);
+    const preBars = preHistoryData[tradeSymbol] ?? [];
+
+    // Combine pre-history + scenario data based on selected range
+    let combinedBars: OHLCVBar[] = [];
+    if (researchRange === 'scenario') {
+      combinedBars = currentBars;
+    } else if (researchRange === '1y-before') {
+      const oneYearAgo = new Date(scenarioBars[0]?.date ?? '');
+      oneYearAgo.setFullYear(oneYearAgo.getFullYear() - 1);
+      const cutoff = oneYearAgo.toISOString().split('T')[0];
+      combinedBars = [...preBars.filter(b => b.date >= cutoff), ...currentBars];
+    } else if (researchRange === '2y-before') {
+      combinedBars = [...preBars, ...currentBars];
+    } else {
+      // 'all' - show everything
+      combinedBars = [...preBars, ...currentBars];
+    }
+
+    const scenarioStartDate = scenario?.historicalPeriod.startDate ?? '';
+
+    return combinedBars.map((bar) => ({
       date: bar.date,
       open: bar.open,
       high: bar.high,
       low: bar.low,
       close: bar.close,
       volume: bar.volume,
+      isPreHistory: bar.date < scenarioStartDate,
     }));
-  }, [tradeSymbol, scenarioStore.priceData, scenarioStore.dayIndex]);
+  }, [tradeSymbol, scenarioStore.priceData, scenarioStore.dayIndex, preHistoryData, researchRange, scenario]);
 
   // Not found
   if (!scenario) {
@@ -653,24 +689,78 @@ export default function ScenarioPlayPage({
                   transition={{ duration: 0.2, ease: 'easeOut' as const }}
                   className="space-y-4"
                 >
-                  {/* Symbol selector for research */}
+                  {/* Symbol selector + time range for research */}
                   <GlowCard glow="cyan" className="p-4">
-                    <div className="flex items-center gap-3 mb-4">
-                      <h2 className="text-xs uppercase tracking-wider text-gray-500">
-                        Research
-                      </h2>
-                      <select
-                        value={tradeSymbol}
-                        onChange={(e) => setTradeSymbol(e.target.value)}
-                        className="bg-[#0a0a14] border border-gray-700 rounded-lg px-3 py-1.5 text-sm text-white font-mono focus:border-cyan-500/50 focus:outline-none"
-                      >
-                        {scenario.availableSymbols.map((sym) => (
-                          <option key={sym} value={sym}>
-                            {sym}
-                          </option>
+                    <div className="flex items-center justify-between gap-3 mb-4">
+                      <div className="flex items-center gap-3">
+                        <h2 className="text-xs uppercase tracking-wider text-gray-500">
+                          Research
+                        </h2>
+                        <select
+                          value={tradeSymbol}
+                          onChange={(e) => setTradeSymbol(e.target.value)}
+                          className="bg-[#0a0a14] border border-gray-700 rounded-lg px-3 py-1.5 text-sm text-white font-mono focus:border-cyan-500/50 focus:outline-none"
+                        >
+                          {scenario.availableSymbols.map((sym) => (
+                            <option key={sym} value={sym}>
+                              {sym}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      {/* Time range tabs */}
+                      <div className="flex items-center gap-1">
+                        {([
+                          ['scenario', 'Scenario'],
+                          ['1y-before', '+1Y History'],
+                          ['2y-before', '+2Y History'],
+                          ['all', 'All'],
+                        ] as const).map(([key, label]) => (
+                          <button
+                            key={key}
+                            onClick={() => setResearchRange(key)}
+                            className={cn(
+                              'px-2.5 py-1 text-[10px] font-mono rounded border transition-all',
+                              researchRange === key
+                                ? 'bg-cyan-500/20 text-cyan-400 border-cyan-500/40'
+                                : 'bg-transparent text-gray-500 border-gray-700 hover:text-gray-300',
+                            )}
+                          >
+                            {label}
+                          </button>
                         ))}
-                      </select>
+                      </div>
                     </div>
+
+                    {/* Historical stats bar */}
+                    {researchChartData.length > 0 && (() => {
+                      const closes = researchChartData.map(d => d.close);
+                      const allTimeHigh = Math.max(...closes);
+                      const allTimeLow = Math.min(...closes);
+                      const firstClose = closes[0];
+                      const lastClose = closes[closes.length - 1];
+                      const totalChange = firstClose > 0 ? ((lastClose - firstClose) / firstClose) * 100 : 0;
+                      const preHistCount = researchChartData.filter(d => d.isPreHistory).length;
+                      const scenarioCount = researchChartData.length - preHistCount;
+                      return (
+                        <div className="flex flex-wrap items-center gap-4 mb-4 text-xs">
+                          <span className="text-gray-500">
+                            Period High: <span className="text-emerald-400 font-mono">{formatCurrency(allTimeHigh)}</span>
+                          </span>
+                          <span className="text-gray-500">
+                            Period Low: <span className="text-rose-400 font-mono">{formatCurrency(allTimeLow)}</span>
+                          </span>
+                          <span className="text-gray-500">
+                            Change: <span className={cn('font-mono', totalChange >= 0 ? 'text-emerald-400' : 'text-rose-400')}>{formatPercent(totalChange)}</span>
+                          </span>
+                          {preHistCount > 0 && (
+                            <span className="text-gray-600">
+                              {preHistCount} pre-scenario days + {scenarioCount} scenario days
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })()}
 
                     {/* Historical price line chart */}
                     {researchChartData.length > 0 ? (
@@ -765,6 +855,22 @@ export default function ScenarioPlayPage({
                                 strokeWidth: 2,
                               }}
                             />
+                            {/* Scenario start marker */}
+                            {researchChartData.some(d => d.isPreHistory) && scenario && (
+                              <ReferenceLine
+                                x={scenario.historicalPeriod.startDate}
+                                stroke="#ffd700"
+                                strokeDasharray="4 4"
+                                strokeWidth={1.5}
+                                label={{
+                                  value: 'Scenario Start',
+                                  position: 'top',
+                                  fill: '#ffd700',
+                                  fontSize: 10,
+                                  fontWeight: 'bold',
+                                }}
+                              />
+                            )}
                           </AreaChart>
                         </ResponsiveContainer>
                       </div>
