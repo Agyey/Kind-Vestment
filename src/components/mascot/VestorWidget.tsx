@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useCallback, useState } from 'react';
+import { useEffect, useRef, useCallback, useState, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { cn } from '@/lib/cn';
 import { Vestor } from './Vestor';
@@ -9,13 +9,35 @@ import { useVestorStore } from '@/stores/useVestorStore';
 import { usePortfolioStore } from '@/stores/usePortfolioStore';
 import { usePlayerStore } from '@/stores/usePlayerStore';
 import { useScenarioStore } from '@/stores/useScenarioStore';
+import { useTutorialStore } from '@/stores/useTutorialStore';
+import { TUTORIAL_STEPS } from '@/data/tutorial';
 import type { VestorTrigger } from '@/lib/vestor-triggers';
+import type { VestorEmotion } from '@/types/mascot';
 
 // ---- Trigger queue ----
 interface QueuedTrigger {
   trigger: VestorTrigger;
   timestamp: number;
 }
+
+// ---- Tutorial step -> emotion mapping ----
+const TUTORIAL_EMOTION_MAP: Record<string, VestorEmotion> = {
+  welcome: 'excited',
+  'view-symbols': 'teaching',
+  'understand-stock': 'thinking',
+  'first-buy': 'determined',
+  'watch-investment': 'happy',
+  'sell-position': 'winking',
+  'portfolio-review': 'celebrating',
+};
+
+// ---- Tutorial step -> position mapping ----
+const TUTORIAL_POSITION_MAP: Record<string, string> = {
+  center: 'fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-50',
+  top: 'fixed top-4 right-4 z-50',
+  'bottom-right': 'fixed bottom-20 right-4 z-50 sm:bottom-6 sm:right-6',
+  left: 'fixed top-1/2 left-4 -translate-y-1/2 z-50',
+};
 
 export function VestorWidget({ className }: { className?: string }) {
   const {
@@ -26,7 +48,36 @@ export function VestorWidget({ className }: { className?: string }) {
     triggerReaction,
     hide,
     show,
+    disabled,
   } = useVestorStore();
+
+  // E3-S07: Tutorial integration
+  const tutorialIsActive = useTutorialStore((s) => s.isActive);
+  const tutorialStepIndex = useTutorialStore((s) => s.currentStepIndex);
+  const [tutorialMode, setTutorialMode] = useState(false);
+
+  // Sync tutorialMode with store
+  useEffect(() => {
+    setTutorialMode(tutorialIsActive);
+  }, [tutorialIsActive]);
+
+  // Get current tutorial step data
+  const currentTutorialStep = useMemo(() => {
+    if (!tutorialMode || tutorialStepIndex >= TUTORIAL_STEPS.length) return null;
+    return TUTORIAL_STEPS[tutorialStepIndex];
+  }, [tutorialMode, tutorialStepIndex]);
+
+  // Determine emotion and speech from tutorial context
+  const tutorialEmotion: VestorEmotion | null = currentTutorialStep
+    ? (TUTORIAL_EMOTION_MAP[currentTutorialStep.id] ?? 'teaching')
+    : null;
+
+  const tutorialSpeech: string | null = currentTutorialStep?.coachMessage ?? null;
+
+  // Determine position class for tutorial
+  const tutorialPositionClass: string | null = currentTutorialStep
+    ? (TUTORIAL_POSITION_MAP[currentTutorialStep.position] ?? TUTORIAL_POSITION_MAP['bottom-right'])
+    : null;
 
   const [isMinimized, setIsMinimized] = useState(false);
   const queueRef = useRef<QueuedTrigger[]>([]);
@@ -220,12 +271,45 @@ export function VestorWidget({ className }: { className?: string }) {
     useVestorStore.setState({ isSpeaking: false, speechText: '' });
   }, []);
 
+  // E3-S08: If Vestor is disabled, render nothing
+  if (disabled) return null;
+
+  // E3-S07: Tutorial mode rendering
+  if (tutorialMode && currentTutorialStep) {
+    return (
+      <div
+        className={cn(tutorialPositionClass, className)}
+        aria-label="Vestor the owl assistant"
+      >
+        <motion.div
+          key="tutorial"
+          className="flex flex-col items-end gap-2"
+          initial={{ y: 20, opacity: 0 }}
+          animate={{ y: 0, opacity: 1 }}
+          exit={{ y: 20, opacity: 0 }}
+          transition={{ duration: 0.25, ease: 'easeOut' as const }}
+        >
+          <SpeechBubble
+            text={tutorialSpeech ?? ''}
+            isVisible={!!tutorialSpeech}
+            position="top"
+          />
+          <Vestor
+            size="md"
+            emotion={tutorialEmotion ?? 'teaching'}
+          />
+        </motion.div>
+      </div>
+    );
+  }
+
   return (
     <div
       className={cn(
         'fixed bottom-20 right-4 z-40 sm:bottom-6 sm:right-6',
         className,
       )}
+      aria-label="Vestor the owl assistant"
     >
       <AnimatePresence mode="wait">
         {isMinimized ? (

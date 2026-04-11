@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, useCallback } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
 import { cn } from '@/lib/cn';
 import type { VestorEmotion } from '@/types/mascot';
 
@@ -121,6 +121,7 @@ export function Vestor({
   onClick,
 }: VestorProps) {
   const px = SIZES[size];
+  const prefersReducedMotion = useReducedMotion();
   const [isBlinking, setIsBlinking] = useState(false);
   const [eyeOffsetX, setEyeOffsetX] = useState(0);
   const [eyeOffsetY, setEyeOffsetY] = useState(0);
@@ -199,20 +200,27 @@ export function Vestor({
   // Eye offset for "thinking" / "lookUp"
   const thinkOffsetY = 'lookUp' in eyeProps && eyeProps.lookUp ? -2 : 0;
 
+  // E3-S08: Reduced motion — static pose, no animation
+  const animateProps = prefersReducedMotion
+    ? {}
+    : {
+        ...(bodyAnim.animate ?? {}),
+        ...(tapped ? { y: -8, scale: 1.1 } : {}),
+      };
+  const transitionProps = prefersReducedMotion
+    ? { duration: 0 }
+    : tapped
+      ? { duration: 0.15, ease: 'easeOut' as const }
+      : (bodyAnim.transition ?? { duration: 3, repeat: Infinity, ease: 'easeInOut' as const });
+
   return (
     <motion.div
       className={cn('relative inline-flex cursor-pointer select-none', className)}
       style={{ width: px, height: px }}
       onClick={handleClick}
-      animate={{
-        ...(bodyAnim.animate ?? {}),
-        ...(tapped ? { y: -8, scale: 1.1 } : {}),
-      }}
-      transition={
-        tapped
-          ? { duration: 0.15, ease: 'easeOut' as const }
-          : (bodyAnim.transition ?? { duration: 3, repeat: Infinity, ease: 'easeInOut' as const })
-      }
+      animate={animateProps}
+      transition={transitionProps}
+      aria-label="Vestor the owl assistant"
     >
       <svg
         width={px}

@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { persist } from 'zustand/middleware';
 import type { VestorEmotion } from '@/types/mascot';
 import { type VestorTrigger, getVestorReaction } from '@/lib/vestor-triggers';
 
@@ -8,12 +9,20 @@ interface VestorState {
   speechText: string;
   isVisible: boolean;
   accessories: string[];
+  // E3-S06: Customization
+  activeAccessory: string;
+  colorTheme: string;
+  // E3-S08: Accessibility — disable Vestor entirely
+  disabled: boolean;
 
   setEmotion: (emotion: VestorEmotion) => void;
   speak: (text: string, duration?: number) => void;
   show: () => void;
   hide: () => void;
   triggerReaction: (event: VestorTrigger) => void;
+  setActiveAccessory: (accessory: string) => void;
+  setColorTheme: (theme: string) => void;
+  setDisabled: (disabled: boolean) => void;
 }
 
 // Emotions that auto-revert to neutral/happy after a delay
@@ -30,12 +39,17 @@ const AUTO_REVERT: Partial<Record<VestorEmotion, { to: VestorEmotion; delay: num
 let emotionTimer: ReturnType<typeof setTimeout> | null = null;
 let speechTimer: ReturnType<typeof setTimeout> | null = null;
 
-export const useVestorStore = create<VestorState>()((set, get) => ({
+export const useVestorStore = create<VestorState>()(
+  persist(
+  (set, get) => ({
   currentEmotion: 'neutral',
   isSpeaking: false,
   speechText: '',
   isVisible: true,
   accessories: [],
+  activeAccessory: 'visor',
+  colorTheme: 'default',
+  disabled: false,
 
   setEmotion: (emotion: VestorEmotion) => {
     // Clear any pending auto-revert
@@ -99,4 +113,17 @@ export const useVestorStore = create<VestorState>()((set, get) => ({
     store.setEmotion(reaction.emotion);
     store.speak(reaction.message);
   },
-}));
+
+  setActiveAccessory: (accessory: string) => set({ activeAccessory: accessory }),
+  setColorTheme: (theme: string) => set({ colorTheme: theme }),
+  setDisabled: (disabled: boolean) => set({ disabled }),
+}),
+  {
+    name: 'kind-invest-vestor',
+    partialize: (state) => ({
+      activeAccessory: state.activeAccessory,
+      colorTheme: state.colorTheme,
+      disabled: state.disabled,
+    }),
+  },
+));

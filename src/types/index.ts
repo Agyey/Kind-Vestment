@@ -174,7 +174,7 @@ export interface ScenarioResult {
 }
 
 // ---- Gamification ----
-export type AchievementCategory = 'trading' | 'scenario' | 'portfolio' | 'milestone' | 'hidden';
+export type AchievementCategory = 'trading' | 'scenario' | 'portfolio' | 'social' | 'education' | 'milestone' | 'hidden';
 export type AchievementRarity = 'common' | 'uncommon' | 'rare' | 'epic' | 'legendary';
 
 export interface AchievementDefinition {
@@ -208,6 +208,7 @@ export interface LevelDefinition {
   title: string;
   xpRequired: number;
   unlocksFeature?: string;
+  unlocksFeatures?: string[];
 }
 
 export interface PlayerProfile {

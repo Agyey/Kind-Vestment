@@ -7,17 +7,36 @@ import type {
   UnlockedAchievement,
 } from '@/types';
 import { getLevelForXP, getXPToNextLevel } from '@/data/levels';
+import { calculateXP, type XPContext } from '@/lib/xp-rules';
+
+// ---- XP transaction record ----
+export interface XPTransaction {
+  amount: number;
+  reason: string;
+  timestamp: number;
+}
 
 interface PlayerState {
   profile: PlayerProfile;
   leaderboard: LeaderboardEntry[];
+  // E4-S01: XP transaction history
+  xpHistory: XPTransaction[];
+  // E4-S05: Streak tracking
+  currentStreak: number;
+  longestStreak: number;
+  lastActiveDate: string;
+  streakFreezes: number;
 
   initProfile: (name: string) => void;
   awardXP: (amount: number, reason?: string) => void;
+  awardXPForAction: (action: string, reason: string, context?: XPContext) => number;
   unlockAchievement: (achievementId: string, context?: string) => void;
   completeDailyChallenge: (id: string) => void;
   addLeaderboardEntry: (entry: LeaderboardEntry) => void;
   checkLevelUp: () => void;
+  checkStreak: () => void;
+  useStreakFreeze: () => boolean;
+  addStreakFreeze: (count?: number) => void;
 }
 
 function createDefaultProfile(): PlayerProfile {
@@ -37,11 +56,26 @@ function createDefaultProfile(): PlayerProfile {
   };
 }
 
+function getTodayDateString(): string {
+  return new Date().toISOString().split('T')[0];
+}
+
+function getYesterdayDateString(): string {
+  const d = new Date();
+  d.setDate(d.getDate() - 1);
+  return d.toISOString().split('T')[0];
+}
+
 export const usePlayerStore = create<PlayerState>()(
   persist(
     (set, get) => ({
       profile: createDefaultProfile(),
       leaderboard: [],
+      xpHistory: [],
+      currentStreak: 0,
+      longestStreak: 0,
+      lastActiveDate: '',
+      streakFreezes: 1,
 
       initProfile: (name: string) => {
         const existing = get().profile;
@@ -64,10 +98,16 @@ export const usePlayerStore = create<PlayerState>()(
         });
       },
 
-      awardXP: (amount: number, _reason?: string) => {
+      awardXP: (amount: number, reason?: string) => {
         const profile = get().profile;
         const newXP = profile.xp + amount;
         const levelDef = getLevelForXP(newXP);
+
+        const transaction: XPTransaction = {
+          amount,
+          reason: reason ?? 'Unknown',
+          timestamp: Date.now(),
+        };
 
         set({
           profile: {
@@ -77,7 +117,16 @@ export const usePlayerStore = create<PlayerState>()(
             title: levelDef.title,
             xpToNextLevel: getXPToNextLevel(newXP),
           },
+          xpHistory: [...get().xpHistory, transaction],
         });
+      },
+
+      awardXPForAction: (action: string, reason: string, context?: XPContext): number => {
+        const amount = calculateXP(action, context);
+        if (amount > 0) {
+          get().awardXP(amount, reason);
+        }
+        return amount;
       },
 
       unlockAchievement: (achievementId: string, context?: string) => {
@@ -147,6 +196,64 @@ export const usePlayerStore = create<PlayerState>()(
             },
           });
         }
+      },
+
+      // E4-S05: Streak tracking
+      checkStreak: () => {
+        const today = getTodayDateString();
+        const yesterday = getYesterdayDateString();
+        const { lastActiveDate, currentStreak, longestStreak, streakFreezes } = get();
+
+        if (lastActiveDate === today) {
+          // Already active today — no change
+          return;
+        }
+
+        if (lastActiveDate === yesterday) {
+          // Consecutive day — increment streak
+          const newStreak = currentStreak + 1;
+          set({
+            currentStreak: newStreak,
+            longestStreak: Math.max(longestStreak, newStreak),
+            lastActiveDate: today,
+          });
+        } else if (lastActiveDate === '') {
+          // First ever login
+          set({
+            currentStreak: 1,
+            longestStreak: Math.max(longestStreak, 1),
+            lastActiveDate: today,
+          });
+        } else {
+          // Missed at least one day
+          if (streakFreezes > 0) {
+            // Use a streak freeze to preserve streak
+            const newStreak = currentStreak + 1;
+            set({
+              currentStreak: newStreak,
+              longestStreak: Math.max(longestStreak, newStreak),
+              lastActiveDate: today,
+              streakFreezes: streakFreezes - 1,
+            });
+          } else {
+            // Streak broken — reset
+            set({
+              currentStreak: 1,
+              lastActiveDate: today,
+            });
+          }
+        }
+      },
+
+      useStreakFreeze: (): boolean => {
+        const { streakFreezes } = get();
+        if (streakFreezes <= 0) return false;
+        set({ streakFreezes: streakFreezes - 1 });
+        return true;
+      },
+
+      addStreakFreeze: (count: number = 1) => {
+        set({ streakFreezes: get().streakFreezes + count });
       },
     }),
     { name: 'kind-invest-player' },

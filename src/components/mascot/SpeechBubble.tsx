@@ -107,7 +107,8 @@ export function SpeechBubble({
             transformOrigin: `${origin.originX * 100}% ${origin.originY * 100}%`,
           }}
           onClick={handleDismiss}
-          role="button"
+          role="status"
+          aria-live="polite"
           tabIndex={0}
         >
           {/* Speech text */}
