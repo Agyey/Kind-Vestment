@@ -15,7 +15,7 @@ import { FundamentalsPanel } from '@/components/education/FundamentalsPanel';
 import { usePortfolioStore } from '@/stores/usePortfolioStore';
 import { useMarketStore } from '@/stores/useMarketStore';
 import { usePlayerStore } from '@/stores/usePlayerStore';
-import { formatCurrency, formatPercent, formatCompactNumber } from '@/lib/format';
+import { formatCurrency, formatPercent, formatCompactNumber, formatShares } from '@/lib/format';
 import { cn } from '@/lib/cn';
 import type { OrderSide, OrderType, OHLCVBar } from '@/types';
 
@@ -76,7 +76,9 @@ export default function TradePage({ params }: TradePageProps) {
   // -- Local state --
   const [side, setSide] = useState<OrderSide>('buy');
   const [orderType, setOrderType] = useState<OrderType>('market');
+  const [orderMode, setOrderMode] = useState<'shares' | 'dollars'>('shares');
   const [quantity, setQuantity] = useState<string>('');
+  const [dollarAmount, setDollarAmount] = useState<string>('');
   const [limitPrice, setLimitPrice] = useState<string>('');
   const [stopPrice, setStopPrice] = useState<string>('');
   const [toast, setToast] = useState<string | null>(null);
@@ -130,12 +132,20 @@ export default function TradePage({ params }: TradePageProps) {
   const isPositive = change >= 0;
   const fund = fundamentals[symbol.toUpperCase()] ?? fundamentals[symbol] ?? null;
 
-  const qty = parseFloat(quantity) || 0;
+  const dollarAmt = parseFloat(dollarAmount) || 0;
+  const qty = useMemo(() => {
+    if (orderMode === 'dollars' && currentPrice > 0) {
+      return parseFloat((dollarAmt / currentPrice).toFixed(6));
+    }
+    return parseFloat(quantity) || 0;
+  }, [orderMode, quantity, dollarAmt, currentPrice]);
+
   const estimatedTotal = useMemo(() => {
+    if (orderMode === 'dollars') return dollarAmt;
     if (orderType === 'limit' && limitPrice) return qty * parseFloat(limitPrice);
     if (orderType === 'stop' && stopPrice) return qty * parseFloat(stopPrice);
     return qty * currentPrice;
-  }, [qty, currentPrice, orderType, limitPrice, stopPrice]);
+  }, [orderMode, qty, dollarAmt, currentPrice, orderType, limitPrice, stopPrice]);
 
   const symbolOrders = useMemo(
     () =>
@@ -159,6 +169,8 @@ export default function TradePage({ params }: TradePageProps) {
         side,
         type: orderType,
         quantity: qty,
+        orderMode,
+        dollarAmount: orderMode === 'dollars' ? dollarAmt : undefined,
         limitPrice: limitPrice ? parseFloat(limitPrice) : undefined,
         stopPrice: stopPrice ? parseFloat(stopPrice) : undefined,
       });
@@ -169,6 +181,7 @@ export default function TradePage({ params }: TradePageProps) {
           : `${orderType.charAt(0).toUpperCase() + orderType.slice(1)} order placed`,
       );
       setQuantity('');
+      setDollarAmount('');
       setLimitPrice('');
       setStopPrice('');
       setTimeout(() => setToast(null), 3000);
@@ -292,7 +305,7 @@ export default function TradePage({ params }: TradePageProps) {
                   <div>
                     <p className="text-xs text-gray-500">Your Position</p>
                     <p className="text-sm font-semibold text-white">
-                      {position.quantity} shares
+                      {formatShares(position.quantity)} shares
                     </p>
                   </div>
                   <div>
@@ -475,23 +488,72 @@ export default function TradePage({ params }: TradePageProps) {
                 </select>
               </div>
 
-              {/* Quantity */}
+              {/* Shares / Dollars toggle */}
               <div>
-                <label className="mb-1.5 block text-xs text-gray-500">Quantity</label>
-                <input
-                  type="number"
-                  min={0}
-                  step={1}
-                  value={quantity}
-                  onChange={(e) => setQuantity(e.target.value)}
-                  placeholder="0"
-                  className={cn(
-                    'w-full rounded-lg border border-[#1a1a2e] bg-[#0d0d1a] px-3 py-2.5',
-                    'text-sm text-white placeholder-gray-600 outline-none tabular-nums',
-                    'focus:border-cyan-500/60 focus:ring-2 focus:ring-cyan-500/20',
-                  )}
-                />
+                <label className="mb-1.5 block text-xs text-gray-500">Order Mode</label>
+                <div className="flex overflow-hidden rounded-lg border border-[#1a1a2e]">
+                  {(['shares', 'dollars'] as const).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => setOrderMode(mode)}
+                      className={cn(
+                        'flex-1 py-2 text-xs font-semibold capitalize transition-all',
+                        orderMode === mode
+                          ? 'bg-cyan-500/15 text-cyan-400'
+                          : 'bg-transparent text-gray-500 hover:text-gray-300',
+                      )}
+                    >
+                      {mode}
+                    </button>
+                  ))}
+                </div>
               </div>
+
+              {/* Quantity / Dollar Amount input */}
+              {orderMode === 'shares' ? (
+                <div>
+                  <label className="mb-1.5 block text-xs text-gray-500">Shares</label>
+                  <input
+                    type="number"
+                    min={0}
+                    step="any"
+                    value={quantity}
+                    onChange={(e) => setQuantity(e.target.value)}
+                    placeholder="0"
+                    className={cn(
+                      'w-full rounded-lg border border-[#1a1a2e] bg-[#0d0d1a] px-3 py-2.5',
+                      'text-sm text-white placeholder-gray-600 outline-none tabular-nums',
+                      'focus:border-cyan-500/60 focus:ring-2 focus:ring-cyan-500/20',
+                    )}
+                  />
+                </div>
+              ) : (
+                <div>
+                  <label className="mb-1.5 block text-xs text-gray-500">Dollar Amount</label>
+                  <div className="relative">
+                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm text-gray-500">$</span>
+                    <input
+                      type="number"
+                      min={0}
+                      step={0.01}
+                      value={dollarAmount}
+                      onChange={(e) => setDollarAmount(e.target.value)}
+                      placeholder="0.00"
+                      className={cn(
+                        'w-full rounded-lg border border-[#1a1a2e] bg-[#0d0d1a] pl-7 pr-3 py-2.5',
+                        'text-sm text-white placeholder-gray-600 outline-none tabular-nums',
+                        'focus:border-cyan-500/60 focus:ring-2 focus:ring-cyan-500/20',
+                      )}
+                    />
+                  </div>
+                  {currentPrice > 0 && dollarAmt > 0 && (
+                    <p className="mt-1.5 text-xs text-gray-500">
+                      &asymp; {formatShares(qty)} shares at {formatCurrency(currentPrice)}/share
+                    </p>
+                  )}
+                </div>
+              )}
 
               {/* Limit price */}
               {orderType === 'limit' && (
@@ -542,23 +604,27 @@ export default function TradePage({ params }: TradePageProps) {
               )}
 
               {/* Order summary */}
-              <div className="rounded-lg border border-[#1a1a2e] bg-[#0a0a14] px-4 py-3">
+              <div className="rounded-lg border border-[#1a1a2e] bg-[#0a0a14] px-4 py-3 space-y-1">
                 <div className="flex items-center justify-between text-xs text-gray-500">
                   <span>{side === 'buy' ? 'Estimated Cost' : 'Estimated Proceeds'}</span>
                   <span className="font-mono text-sm text-white">
                     {formatCurrency(estimatedTotal)}
                   </span>
                 </div>
+                <div className="flex items-center justify-between text-xs text-gray-600">
+                  <span>Shares</span>
+                  <span className="font-mono">{formatShares(qty)}</span>
+                </div>
                 {side === 'buy' && (
-                  <div className="mt-1 flex items-center justify-between text-xs text-gray-600">
+                  <div className="flex items-center justify-between text-xs text-gray-600">
                     <span>Cash Available</span>
                     <span className="font-mono">{formatCurrency(session.portfolio.cash)}</span>
                   </div>
                 )}
                 {side === 'sell' && position && (
-                  <div className="mt-1 flex items-center justify-between text-xs text-gray-600">
+                  <div className="flex items-center justify-between text-xs text-gray-600">
                     <span>Shares Held</span>
-                    <span className="font-mono">{position.quantity}</span>
+                    <span className="font-mono">{formatShares(position.quantity)}</span>
                   </div>
                 )}
               </div>
@@ -572,7 +638,7 @@ export default function TradePage({ params }: TradePageProps) {
                   qty <= 0 ||
                   currentPrice === 0 ||
                   (side === 'buy' && estimatedTotal > session.portfolio.cash) ||
-                  (side === 'sell' && (!position || qty > position.quantity))
+                  (side === 'sell' && (!position || qty > position.quantity + 1e-9))
                 }
                 className="w-full"
               >
@@ -621,7 +687,7 @@ export default function TradePage({ params }: TradePageProps) {
                         </td>
                         <td className="py-2 pr-4 text-xs text-gray-400">{order.type}</td>
                         <td className="py-2 pr-4 text-right tabular-nums text-gray-300">
-                          {order.quantity}
+                          {formatShares(order.quantity)}
                         </td>
                         <td className="py-2 pr-4 text-right tabular-nums text-gray-300">
                           {order.filledPrice

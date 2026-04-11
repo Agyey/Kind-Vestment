@@ -41,7 +41,7 @@ export interface SearchResult {
 }
 
 // ---- Trading ----
-export type OrderType = 'market' | 'limit' | 'stop' | 'stop_limit';
+export type OrderType = 'market' | 'limit' | 'stop' | 'stop_limit' | 'trailing_stop' | 'bracket';
 export type OrderSide = 'buy' | 'sell';
 export type OrderStatus = 'pending' | 'filled' | 'partially_filled' | 'cancelled' | 'expired';
 
@@ -60,6 +60,13 @@ export interface Order {
   createdAt: number;
   filledAt?: number;
   sessionId: string;
+  // Trailing stop fields
+  trailingAmount?: number;
+  trailingPercent?: boolean;
+  highWaterMark?: number;
+  // Bracket order fields
+  bracketTakeProfit?: number;
+  bracketStopLoss?: number;
 }
 
 export interface Position {
@@ -72,6 +79,7 @@ export interface Position {
   marketValue: number;
   unrealizedPnL: number;
   unrealizedPnLPercent: number;
+  isShort?: boolean;
 }
 
 export interface Portfolio {
@@ -81,6 +89,12 @@ export interface Portfolio {
   totalPnL: number;
   totalPnLPercent: number;
   initialPrincipal: number;
+  marginEnabled: boolean;
+  marginBalance: number;
+  buyingPower: number;
+  marginUsed: number;
+  maintenanceMargin: number;
+  leverageRatio: number;
 }
 
 export interface PortfolioSnapshot {

@@ -11,6 +11,13 @@ import type {
   Position,
   PortfolioSnapshot,
 } from '@/types';
+import {
+  type MarginTier,
+  MARGIN_TIERS,
+  calculateBuyingPower,
+  calculateMarginCall,
+  calculateDailyInterest,
+} from '@/lib/margin';
 
 interface OrderParams {
   symbol: string;
@@ -19,8 +26,18 @@ interface OrderParams {
   side: OrderSide;
   type: OrderType;
   quantity: number;
+  orderMode?: 'shares' | 'dollars';
+  dollarAmount?: number;
   limitPrice?: number;
   stopPrice?: number;
+  // Trailing stop
+  trailingAmount?: number;
+  trailingPercent?: boolean;
+  // Bracket order
+  bracketTakeProfit?: number;
+  bracketStopLoss?: number;
+  // Short selling
+  isShort?: boolean;
 }
 
 interface SessionSummary {
@@ -50,6 +67,12 @@ interface PortfolioState {
   takeSnapshot: (date?: string) => void;
   getPortfolioValue: () => number;
   endSession: () => void;
+
+  // Margin system
+  enableMargin: (tier: MarginTier) => void;
+  disableMargin: () => void;
+  checkMarginCall: () => boolean;
+  chargeMarginInterest: () => void;
 }
 
 const KNOWN_ETFS = new Set(['SPY','QQQ','VTI','TLT','BND','AGG','GLD','XLF','EEM','FXI']);
@@ -62,30 +85,39 @@ function detectAssetType(symbol: string): 'stock' | 'etf' | 'crypto' | 'bond' | 
 }
 
 function recalcPosition(pos: Position): Position {
+  if (pos.isShort) {
+    const marketValue = -(pos.quantity * pos.currentPrice);
+    const costBasis = pos.quantity * pos.averageCostBasis;
+    const unrealizedPnL = (pos.averageCostBasis - pos.currentPrice) * pos.quantity;
+    const unrealizedPnLPercent =
+      costBasis !== 0 ? (unrealizedPnL / costBasis) * 100 : 0;
+    return { ...pos, marketValue, unrealizedPnL, unrealizedPnLPercent };
+  }
+
   const marketValue = pos.quantity * pos.currentPrice;
   const costBasis = pos.quantity * pos.averageCostBasis;
   const unrealizedPnL = marketValue - costBasis;
   const unrealizedPnLPercent =
     costBasis !== 0 ? (unrealizedPnL / costBasis) * 100 : 0;
-  return {
-    ...pos,
-    marketValue,
-    unrealizedPnL,
-    unrealizedPnLPercent,
-  };
+  return { ...pos, marketValue, unrealizedPnL, unrealizedPnLPercent };
 }
 
 function recalcPortfolioTotals(session: SimulatorSession): SimulatorSession {
-  const positionsValue = session.portfolio.positions.reduce(
-    (sum, p) => sum + p.marketValue,
-    0,
-  );
+  const positionsValue = session.portfolio.positions.reduce((sum, p) => {
+    if (p.isShort) return sum + p.unrealizedPnL;
+    return sum + p.marketValue;
+  }, 0);
   const totalValue = session.portfolio.cash + positionsValue;
   const totalPnL = totalValue - session.portfolio.initialPrincipal;
   const totalPnLPercent =
     session.portfolio.initialPrincipal !== 0
       ? (totalPnL / session.portfolio.initialPrincipal) * 100
       : 0;
+
+  const shortMarginUsed = session.portfolio.positions.reduce((sum, p) => {
+    if (p.isShort) return sum + p.quantity * p.currentPrice * 1.5;
+    return sum;
+  }, 0);
 
   return {
     ...session,
@@ -94,6 +126,7 @@ function recalcPortfolioTotals(session: SimulatorSession): SimulatorSession {
       totalValue,
       totalPnL,
       totalPnLPercent,
+      marginUsed: session.portfolio.marginBalance + shortMarginUsed,
     },
   };
 }
@@ -103,96 +136,140 @@ function fillOrder(
   order: Order,
   fillPrice: number,
 ): SimulatorSession {
-  let { cash, positions } = session.portfolio;
+  let { cash, positions, marginEnabled, marginBalance, buyingPower } = session.portfolio;
   const totalCost = fillPrice * order.quantity;
 
   if (order.side === 'buy') {
-    if (cash < totalCost) {
-      // Not enough cash -- mark cancelled
-      return {
-        ...session,
-        orders: session.orders.map((o) =>
-          o.id === order.id ? { ...o, status: 'cancelled' as const } : o,
-        ),
-      };
-    }
-    cash -= totalCost;
+    const existingShort = positions.find((p) => p.symbol === order.symbol && p.isShort);
 
-    const existing = positions.find((p) => p.symbol === order.symbol);
-    if (existing) {
-      const newQty = existing.quantity + order.quantity;
-      const newAvgCost =
-        (existing.averageCostBasis * existing.quantity +
-          fillPrice * order.quantity) /
-        newQty;
-      positions = positions.map((p) =>
-        p.symbol === order.symbol
-          ? recalcPosition({
-              ...p,
-              quantity: newQty,
-              averageCostBasis: newAvgCost,
-              currentPrice: fillPrice,
-            })
-          : p,
-      );
+    if (existingShort) {
+      if (cash < totalCost) {
+        return {
+          ...session,
+          orders: session.orders.map((o) =>
+            o.id === order.id ? { ...o, status: 'cancelled' as const } : o,
+          ),
+        };
+      }
+      cash -= totalCost;
+      const remaining = existingShort.quantity - order.quantity;
+      if (remaining <= 1e-9) {
+        positions = positions.filter((p) => !(p.symbol === order.symbol && p.isShort));
+      } else {
+        positions = positions.map((p) =>
+          p.symbol === order.symbol && p.isShort
+            ? recalcPosition({ ...p, quantity: remaining, currentPrice: fillPrice })
+            : p,
+        );
+      }
     } else {
-      positions = [
-        ...positions,
-        recalcPosition({
-          symbol: order.symbol,
-          name: order.name,
-          assetType: detectAssetType(order.symbol),
-          quantity: order.quantity,
-          averageCostBasis: fillPrice,
-          currentPrice: fillPrice,
-          marketValue: 0,
-          unrealizedPnL: 0,
-          unrealizedPnLPercent: 0,
-        }),
-      ];
+      const availableFunds = marginEnabled ? buyingPower : cash;
+      if (availableFunds < totalCost) {
+        return {
+          ...session,
+          orders: session.orders.map((o) =>
+            o.id === order.id ? { ...o, status: 'cancelled' as const } : o,
+          ),
+        };
+      }
+
+      if (marginEnabled && totalCost > cash) {
+        const borrowed = totalCost - cash;
+        marginBalance += borrowed;
+        cash = 0;
+      } else {
+        cash -= totalCost;
+      }
+
+      if (marginEnabled) {
+        buyingPower = cash * session.portfolio.leverageRatio - marginBalance;
+      }
+
+      const existing = positions.find((p) => p.symbol === order.symbol && !p.isShort);
+      if (existing) {
+        const newQty = existing.quantity + order.quantity;
+        const newAvgCost =
+          (existing.averageCostBasis * existing.quantity + fillPrice * order.quantity) / newQty;
+        positions = positions.map((p) =>
+          p.symbol === order.symbol && !p.isShort
+            ? recalcPosition({ ...p, quantity: newQty, averageCostBasis: newAvgCost, currentPrice: fillPrice })
+            : p,
+        );
+      } else {
+        positions = [
+          ...positions,
+          recalcPosition({
+            symbol: order.symbol, name: order.name, assetType: detectAssetType(order.symbol),
+            quantity: order.quantity, averageCostBasis: fillPrice, currentPrice: fillPrice,
+            marketValue: 0, unrealizedPnL: 0, unrealizedPnLPercent: 0,
+          }),
+        ];
+      }
     }
   } else {
-    // sell
-    const existing = positions.find((p) => p.symbol === order.symbol);
-    if (!existing || existing.quantity < order.quantity) {
-      return {
-        ...session,
-        orders: session.orders.map((o) =>
-          o.id === order.id ? { ...o, status: 'cancelled' as const } : o,
-        ),
-      };
-    }
-    cash += totalCost;
-    const remaining = existing.quantity - order.quantity;
-    if (remaining === 0) {
-      positions = positions.filter((p) => p.symbol !== order.symbol);
+    const existingLong = positions.find((p) => p.symbol === order.symbol && !p.isShort);
+
+    if (existingLong && existingLong.quantity >= order.quantity - 1e-9) {
+      cash += totalCost;
+      if (marginEnabled && marginBalance > 0) {
+        const repayment = Math.min(marginBalance, totalCost);
+        marginBalance -= repayment;
+      }
+      const remaining = parseFloat((existingLong.quantity - order.quantity).toFixed(6));
+      if (remaining <= 1e-9) {
+        positions = positions.filter((p) => !(p.symbol === order.symbol && !p.isShort));
+      } else {
+        positions = positions.map((p) =>
+          p.symbol === order.symbol && !p.isShort
+            ? recalcPosition({ ...p, quantity: remaining, currentPrice: fillPrice })
+            : p,
+        );
+      }
     } else {
-      positions = positions.map((p) =>
-        p.symbol === order.symbol
-          ? recalcPosition({
-              ...p,
-              quantity: remaining,
-              currentPrice: fillPrice,
-            })
-          : p,
-      );
+      const marginRequired = totalCost * 1.5;
+      if (cash < marginRequired) {
+        return {
+          ...session,
+          orders: session.orders.map((o) =>
+            o.id === order.id ? { ...o, status: 'cancelled' as const } : o,
+          ),
+        };
+      }
+      cash += totalCost;
+
+      const existingShort = positions.find((p) => p.symbol === order.symbol && p.isShort);
+      if (existingShort) {
+        const newQty = existingShort.quantity + order.quantity;
+        const newAvgCost =
+          (existingShort.averageCostBasis * existingShort.quantity + fillPrice * order.quantity) / newQty;
+        positions = positions.map((p) =>
+          p.symbol === order.symbol && p.isShort
+            ? recalcPosition({ ...p, quantity: newQty, averageCostBasis: newAvgCost, currentPrice: fillPrice })
+            : p,
+        );
+      } else {
+        positions = [
+          ...positions,
+          recalcPosition({
+            symbol: order.symbol, name: order.name, assetType: detectAssetType(order.symbol),
+            quantity: order.quantity, averageCostBasis: fillPrice, currentPrice: fillPrice,
+            marketValue: 0, unrealizedPnL: 0, unrealizedPnLPercent: 0, isShort: true,
+          }),
+        ];
+      }
     }
   }
 
   const filledOrder: Order = {
-    ...order,
-    status: 'filled',
-    filledQuantity: order.quantity,
-    filledPrice: fillPrice,
-    filledAt: Date.now(),
+    ...order, status: 'filled', filledQuantity: order.quantity,
+    filledPrice: fillPrice, filledAt: Date.now(),
   };
 
   const updated: SimulatorSession = {
     ...session,
     portfolio: {
-      ...session.portfolio,
-      cash,
-      positions,
+      ...session.portfolio, cash, positions, marginBalance,
+      buyingPower: marginEnabled ? cash * session.portfolio.leverageRatio - marginBalance : cash,
     },
     orders: session.orders.map((o) => (o.id === order.id ? filledOrder : o)),
   };
@@ -206,28 +283,16 @@ export const usePortfolioStore = create<PortfolioState>()(
       session: null,
       allSessions: [],
 
-      createSession: (
-        fundName: string,
-        mode: SessionMode,
-        principal: number,
-        scenarioId?: string,
-      ) => {
+      createSession: (fundName, mode, principal, scenarioId?) => {
         const newSession: SimulatorSession = {
-          id: uuidv4(),
-          fundName,
-          mode,
-          scenarioId,
-          createdAt: Date.now(),
+          id: uuidv4(), fundName, mode, scenarioId, createdAt: Date.now(),
           portfolio: {
-            cash: principal,
-            positions: [],
-            totalValue: principal,
-            totalPnL: 0,
-            totalPnLPercent: 0,
-            initialPrincipal: principal,
+            cash: principal, positions: [], totalValue: principal,
+            totalPnL: 0, totalPnLPercent: 0, initialPrincipal: principal,
+            marginEnabled: false, marginBalance: 0, buyingPower: principal,
+            marginUsed: 0, maintenanceMargin: 0, leverageRatio: 1,
           },
-          orders: [],
-          snapshots: [],
+          orders: [], snapshots: [],
         };
         set({ session: newSession });
       },
@@ -236,79 +301,68 @@ export const usePortfolioStore = create<PortfolioState>()(
         const session = get().session;
         if (!session) throw new Error('No active session');
 
+        let resolvedQuantity = params.quantity;
+        if (params.orderMode === 'dollars' && params.dollarAmount != null) {
+          const { useMarketStore } = require('./useMarketStore');
+          const q = useMarketStore.getState().quotes[params.symbol];
+          const p = q?.price;
+          if (!p || p <= 0) throw new Error('No price available for dollar-amount order');
+          resolvedQuantity = parseFloat((params.dollarAmount / p).toFixed(6));
+        }
+
+        const { useMarketStore } = require('./useMarketStore');
+        const quote = useMarketStore.getState().quotes[params.symbol];
+        const currentPrice = quote?.price;
+
         const order: Order = {
-          id: uuidv4(),
-          symbol: params.symbol,
-          name: params.name,
-          side: params.side,
-          type: params.type,
-          quantity: params.quantity,
-          limitPrice: params.limitPrice,
-          stopPrice: params.stopPrice,
-          status: 'pending',
-          filledQuantity: 0,
-          createdAt: Date.now(),
+          id: uuidv4(), symbol: params.symbol, name: params.name,
+          side: params.side, type: params.type, quantity: resolvedQuantity,
+          limitPrice: params.limitPrice, stopPrice: params.stopPrice,
+          status: 'pending', filledQuantity: 0, createdAt: Date.now(),
           sessionId: session.id,
+          trailingAmount: params.trailingAmount,
+          trailingPercent: params.trailingPercent,
+          highWaterMark: params.type === 'trailing_stop' && currentPrice ? currentPrice : undefined,
+          bracketTakeProfit: params.bracketTakeProfit,
+          bracketStopLoss: params.bracketStopLoss,
         };
 
         if (params.type === 'market') {
-          // Fill immediately at current market price
-          // Import price from market store at call time
-          const { useMarketStore } = require('./useMarketStore');
-          const quote = useMarketStore.getState().quotes[params.symbol];
-          const fillPrice = quote?.price;
-
-          if (!fillPrice) {
-            // No price available, keep as pending
-            set({
-              session: {
-                ...session,
-                orders: [...session.orders, order],
-              },
-            });
+          if (!currentPrice) {
+            set({ session: { ...session, orders: [...session.orders, order] } });
             return order;
           }
-
-          const sessionWithOrder: SimulatorSession = {
-            ...session,
-            orders: [...session.orders, order],
-          };
-          const filled = fillOrder(sessionWithOrder, order, fillPrice);
+          const sessionWithOrder: SimulatorSession = { ...session, orders: [...session.orders, order] };
+          const filled = fillOrder(sessionWithOrder, order, currentPrice);
           set({ session: filled });
-
-          const filledOrder = filled.orders.find((o) => o.id === order.id);
-          return filledOrder ?? order;
+          return filled.orders.find((o) => o.id === order.id) ?? order;
         }
 
-        // Limit / stop / stop_limit -- keep pending
-        set({
-          session: {
-            ...session,
-            orders: [...session.orders, order],
-          },
-        });
+        if (params.type === 'bracket' && currentPrice) {
+          const sessionWithOrder: SimulatorSession = { ...session, orders: [...session.orders, order] };
+          const filled = fillOrder(sessionWithOrder, order, currentPrice);
+          set({ session: filled });
+          return filled.orders.find((o) => o.id === order.id) ?? order;
+        }
+
+        set({ session: { ...session, orders: [...session.orders, order] } });
         return order;
       },
 
       cancelOrder: (id: string) => {
         const session = get().session;
         if (!session) return;
-
         set({
           session: {
             ...session,
             orders: session.orders.map((o) =>
-              o.id === id && o.status === 'pending'
-                ? { ...o, status: 'cancelled' as const }
-                : o,
+              o.id === id && o.status === 'pending' ? { ...o, status: 'cancelled' as const } : o,
             ),
           },
         });
       },
 
-      evaluatePendingOrders: (
-        prices: Record<string, { price: number; high: number; low: number }>,
-      ) => {
+      evaluatePendingOrders: (prices) => {
         let session = get().session;
         if (!session) return;
 
@@ -323,138 +377,264 @@ export const usePortfolioStore = create<PortfolioState>()(
 
           switch (order.type) {
             case 'limit':
-              if (
-                order.side === 'buy' &&
-                order.limitPrice !== undefined &&
-                bar.low <= order.limitPrice
-              ) {
-                shouldFill = true;
-                fillPrice = order.limitPrice;
-              } else if (
-                order.side === 'sell' &&
-                order.limitPrice !== undefined &&
-                bar.high >= order.limitPrice
-              ) {
-                shouldFill = true;
-                fillPrice = order.limitPrice;
+              if (order.side === 'buy' && order.limitPrice !== undefined && bar.low <= order.limitPrice) {
+                shouldFill = true; fillPrice = order.limitPrice;
+              } else if (order.side === 'sell' && order.limitPrice !== undefined && bar.high >= order.limitPrice) {
+                shouldFill = true; fillPrice = order.limitPrice;
               }
               break;
-
             case 'stop':
-              if (
-                order.side === 'buy' &&
-                order.stopPrice !== undefined &&
-                bar.high >= order.stopPrice
-              ) {
-                shouldFill = true;
-                fillPrice = order.stopPrice;
-              } else if (
-                order.side === 'sell' &&
-                order.stopPrice !== undefined &&
-                bar.low <= order.stopPrice
-              ) {
-                shouldFill = true;
-                fillPrice = order.stopPrice;
+              if (order.side === 'buy' && order.stopPrice !== undefined && bar.high >= order.stopPrice) {
+                shouldFill = true; fillPrice = order.stopPrice;
+              } else if (order.side === 'sell' && order.stopPrice !== undefined && bar.low <= order.stopPrice) {
+                shouldFill = true; fillPrice = order.stopPrice;
               }
               break;
-
             case 'stop_limit':
-              if (
-                order.side === 'buy' &&
-                order.stopPrice !== undefined &&
-                order.limitPrice !== undefined &&
-                bar.high >= order.stopPrice &&
-                bar.low <= order.limitPrice
-              ) {
-                shouldFill = true;
-                fillPrice = order.limitPrice;
-              } else if (
-                order.side === 'sell' &&
-                order.stopPrice !== undefined &&
-                order.limitPrice !== undefined &&
-                bar.low <= order.stopPrice &&
-                bar.high >= order.limitPrice
-              ) {
-                shouldFill = true;
-                fillPrice = order.limitPrice;
+              if (order.side === 'buy' && order.stopPrice !== undefined && order.limitPrice !== undefined &&
+                  bar.high >= order.stopPrice && bar.low <= order.limitPrice) {
+                shouldFill = true; fillPrice = order.limitPrice;
+              } else if (order.side === 'sell' && order.stopPrice !== undefined && order.limitPrice !== undefined &&
+                  bar.low <= order.stopPrice && bar.high >= order.limitPrice) {
+                shouldFill = true; fillPrice = order.limitPrice;
               }
               break;
-
+            case 'trailing_stop': {
+              const hwm = order.highWaterMark ?? bar.price;
+              const newHwm = Math.max(hwm, bar.high);
+              if (newHwm > hwm) {
+                session = { ...session, orders: session.orders.map((o) =>
+                  o.id === order.id ? { ...o, highWaterMark: newHwm } : o) };
+              }
+              if (order.trailingAmount !== undefined) {
+                const triggerPrice = order.trailingPercent
+                  ? newHwm * (1 - order.trailingAmount / 100)
+                  : newHwm - order.trailingAmount;
+                if (bar.low <= triggerPrice) { shouldFill = true; fillPrice = triggerPrice; }
+              }
+              break;
+            }
+            case 'bracket':
+              shouldFill = true; fillPrice = bar.price;
+              break;
             case 'market':
-              shouldFill = true;
-              fillPrice = bar.price;
+              shouldFill = true; fillPrice = bar.price;
               break;
           }
 
-          if (shouldFill) {
-            session = fillOrder(session, order, fillPrice);
+          if (shouldFill) { session = fillOrder(session, order, fillPrice); }
+        }
+
+        // Bracket OCO: evaluate TP/SL on filled bracket orders
+        const filledBrackets = session.orders.filter((o) => o.type === 'bracket' && o.status === 'filled');
+        for (const bracket of filledBrackets) {
+          const bar = prices[bracket.symbol];
+          if (!bar) continue;
+          const pos = session.portfolio.positions.find((p) => p.symbol === bracket.symbol && !p.isShort);
+          if (!pos) continue;
+
+          let shouldClose = false;
+          let closePrice = bar.price;
+
+          if (bracket.bracketTakeProfit !== undefined && bar.high >= bracket.bracketTakeProfit) {
+            shouldClose = true; closePrice = bracket.bracketTakeProfit;
+          } else if (bracket.bracketStopLoss !== undefined && bar.low <= bracket.bracketStopLoss) {
+            shouldClose = true; closePrice = bracket.bracketStopLoss;
+          }
+
+          if (shouldClose) {
+            const closeOrder: Order = {
+              id: uuidv4(), symbol: bracket.symbol, name: bracket.name,
+              side: 'sell', type: 'market', quantity: pos.quantity,
+              status: 'pending', filledQuantity: 0, createdAt: Date.now(), sessionId: session.id,
+            };
+            session = {
+              ...session,
+              orders: [...session.orders.map((o) =>
+                o.id === bracket.id ? { ...o, status: 'cancelled' as const } : o), closeOrder],
+            };
+            session = fillOrder(session, closeOrder, closePrice);
           }
         }
 
         set({ session });
       },
 
-      updatePositionPrices: (prices: Record<string, number>) => {
+      updatePositionPrices: (prices) => {
         const session = get().session;
         if (!session) return;
-
         const updatedPositions = session.portfolio.positions.map((pos) => {
           const newPrice = prices[pos.symbol];
           if (newPrice === undefined) return pos;
           return recalcPosition({ ...pos, currentPrice: newPrice });
         });
-
-        const updated: SimulatorSession = {
-          ...session,
-          portfolio: {
-            ...session.portfolio,
-            positions: updatedPositions,
-          },
-        };
-
-        set({ session: recalcPortfolioTotals(updated) });
+        set({ session: recalcPortfolioTotals({ ...session, portfolio: { ...session.portfolio, positions: updatedPositions } }) });
       },
 
-      takeSnapshot: (date?: string) => {
+      takeSnapshot: (date?) => {
         const session = get().session;
         if (!session) return;
-
         const snapshot: PortfolioSnapshot = {
-          timestamp: Date.now(),
-          date: date ?? new Date().toISOString().slice(0, 10),
-          totalValue: session.portfolio.totalValue,
-          cash: session.portfolio.cash,
+          timestamp: Date.now(), date: date ?? new Date().toISOString().slice(0, 10),
+          totalValue: session.portfolio.totalValue, cash: session.portfolio.cash,
         };
-
-        set({
-          session: {
-            ...session,
-            snapshots: [...session.snapshots, snapshot],
-          },
-        });
+        set({ session: { ...session, snapshots: [...session.snapshots, snapshot] } });
       },
 
-      getPortfolioValue: (): number => {
+      getPortfolioValue: () => {
         const session = get().session;
-        if (!session) return 0;
-        return session.portfolio.totalValue;
+        return session ? session.portfolio.totalValue : 0;
       },
 
       endSession: () => {
         const session = get().session;
         if (!session) return;
-
         const summary: SessionSummary = {
-          id: session.id,
-          fundName: session.fundName,
-          mode: session.mode,
-          createdAt: session.createdAt,
-          finalValue: session.portfolio.totalValue,
+          id: session.id, fundName: session.fundName, mode: session.mode,
+          createdAt: session.createdAt, finalValue: session.portfolio.totalValue,
         };
+        set({ session: null, allSessions: [...get().allSessions, summary] });
+      },
+
+      // ---- Margin System ----
+
+      enableMargin: (tier: MarginTier) => {
+        const session = get().session;
+        if (!session) return;
+
+        const leverage = MARGIN_TIERS[tier].leverage;
+        const bp = calculateBuyingPower(session.portfolio.cash, tier);
+        const maintenance =
+          session.portfolio.totalValue * MARGIN_TIERS[tier].maintenancePercent;
 
         set({
-          session: null,
-          allSessions: [...get().allSessions, summary],
+          session: {
+            ...session,
+            portfolio: {
+              ...session.portfolio,
+              marginEnabled: true,
+              leverageRatio: leverage,
+              buyingPower: bp - session.portfolio.marginBalance,
+              maintenanceMargin: maintenance,
+            },
+          },
+        });
+      },
+
+      disableMargin: () => {
+        const session = get().session;
+        if (!session) return;
+
+        // Can only disable if no outstanding margin balance
+        if (session.portfolio.marginBalance > 0) return;
+
+        set({
+          session: {
+            ...session,
+            portfolio: {
+              ...session.portfolio,
+              marginEnabled: false,
+              leverageRatio: 1,
+              buyingPower: session.portfolio.cash,
+              maintenanceMargin: 0,
+              marginUsed: 0,
+            },
+          },
+        });
+      },
+
+      checkMarginCall: (): boolean => {
+        const session = get().session;
+        if (!session || !session.portfolio.marginEnabled) return false;
+        if (session.portfolio.marginBalance <= 0) return false;
+
+        // Determine current tier from leverage ratio
+        const tier = (
+          Object.entries(MARGIN_TIERS) as [MarginTier, (typeof MARGIN_TIERS)[MarginTier]][]
+        ).find(([, t]) => t.leverage === session.portfolio.leverageRatio)?.[0] ?? 'moderate' as MarginTier;
+
+        const isMarginCall = calculateMarginCall(
+          session.portfolio.totalValue,
+          session.portfolio.marginBalance,
+          tier,
+        );
+
+        if (isMarginCall) {
+          // Force-liquidate positions largest-first until equity restored
+          let updated = { ...session };
+          const sortedPositions = [...updated.portfolio.positions].sort(
+            (a, b) => b.marketValue - a.marketValue,
+          );
+
+          for (const pos of sortedPositions) {
+            if (updated.portfolio.marginBalance <= 0) break;
+
+            const equity =
+              updated.portfolio.totalValue - updated.portfolio.marginBalance;
+            const required =
+              updated.portfolio.totalValue *
+              MARGIN_TIERS[tier].maintenancePercent;
+            if (equity >= required) break;
+
+            // Liquidate this position
+            const proceeds = pos.marketValue;
+            const repayment = Math.min(updated.portfolio.marginBalance, proceeds);
+            updated = {
+              ...updated,
+              portfolio: {
+                ...updated.portfolio,
+                cash: updated.portfolio.cash + proceeds,
+                positions: updated.portfolio.positions.filter(
+                  (p) => p.symbol !== pos.symbol,
+                ),
+                marginBalance: updated.portfolio.marginBalance - repayment,
+                marginUsed: Math.max(
+                  0,
+                  updated.portfolio.marginUsed - repayment,
+                ),
+              },
+            };
+          }
+
+          set({ session: recalcPortfolioTotals(updated) });
+        }
+
+        return isMarginCall;
+      },
+
+      chargeMarginInterest: () => {
+        const session = get().session;
+        if (!session || !session.portfolio.marginEnabled) return;
+        if (session.portfolio.marginBalance <= 0) return;
+
+        const tier = (
+          Object.entries(MARGIN_TIERS) as [MarginTier, (typeof MARGIN_TIERS)[MarginTier]][]
+        ).find(([, t]) => t.leverage === session.portfolio.leverageRatio)?.[0] ?? 'moderate' as MarginTier;
+
+        const interest = calculateDailyInterest(
+          session.portfolio.marginBalance,
+          tier,
+        );
+
+        // Deduct interest from cash; if cash insufficient, add to margin balance
+        let { cash, marginBalance } = session.portfolio;
+        if (cash >= interest) {
+          cash -= interest;
+        } else {
+          marginBalance += interest - cash;
+          cash = 0;
+        }
+
+        set({
+          session: recalcPortfolioTotals({
+            ...session,
+            portfolio: {
+              ...session.portfolio,
+              cash,
+              marginBalance,
+              marginUsed: marginBalance,
+            },
+          }),
         });
       },
     }),
