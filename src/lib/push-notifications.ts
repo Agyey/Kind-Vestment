@@ -155,3 +155,24 @@ export function notifyAchievement(title: string): Notification | null {
     { tag: 'achievement', silent: false },
   );
 }
+
+// ---- Integration with Notification Center ----
+
+/**
+ * Send a notification that goes to both the in-app notification center
+ * and the browser push notification (if permitted).
+ */
+export function sendCombinedNotification(
+  type: 'trade' | 'social' | 'achievement' | 'alert' | 'education' | 'system',
+  title: string,
+  message: string,
+  actionUrl?: string,
+) {
+  // Lazy import to avoid circular dependencies
+  import('@/stores/useNotificationStore').then(({ useNotificationStore }) => {
+    useNotificationStore.getState().addNotification({ type, title, message, actionUrl });
+  });
+
+  // Also send browser push if permitted
+  sendLocalNotification(title, message, { tag: type });
+}
