@@ -21,7 +21,7 @@ export function TopBar() {
     <header
       className={cn(
         'fixed top-0 right-0 z-40 h-14',
-        'left-[72px]',
+        'left-0 lg:left-[72px]',
         'flex items-center justify-between px-6',
         'bg-[#0a0a0f]/70 backdrop-blur-xl',
         'border-b border-[#1a1a2e]',
