@@ -157,6 +157,21 @@ export const useMarketStore = create<MarketState>()(
         });
       },
     }),
-    { name: 'kind-invest-market' },
+    {
+      name: 'kind-invest-market',
+      version: 1,
+      migrate: (persistedState: unknown, version: number) => {
+        if (version === 0) {
+          return {
+            quotes: {},
+            searchResults: [],
+            historicalCache: {},
+            isSearching: false,
+            fundamentals: {},
+          };
+        }
+        return persistedState as MarketState;
+      },
+    },
   ),
 );

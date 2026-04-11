@@ -1,6 +1,9 @@
 import { NextResponse } from 'next/server';
 import yahooFinance from 'yahoo-finance2';
 import { AssetQuote, AssetType } from '@/types';
+import { rateLimit } from '../../middleware-helpers';
+import { yahooCircuitBreaker } from '@/lib/circuit-breaker';
+import { FALLBACK_QUOTES } from '@/data/fallback-quotes';
 
 // Simple in-memory cache with TTL
 const cache = new Map<string, { data: AssetQuote; expiresAt: number }>();
@@ -18,6 +21,9 @@ function detectAssetType(symbol: string): AssetType {
 }
 
 export async function GET(request: Request) {
+  const rateLimitResult = rateLimit(request, 'quote', 60, 60_000);
+  if (rateLimitResult) return rateLimitResult;
+
   const { searchParams } = new URL(request.url);
   const symbolsParam = searchParams.get('symbols');
 
@@ -28,10 +34,12 @@ export async function GET(request: Request) {
     );
   }
 
+  const SYMBOL_REGEX = /^[A-Z0-9.\-=^]{1,12}$/;
   const symbols = symbolsParam
     .split(',')
     .map((s) => s.trim().toUpperCase())
-    .filter(Boolean);
+    .filter(Boolean)
+    .filter((s) => SYMBOL_REGEX.test(s));
 
   if (symbols.length === 0) {
     return NextResponse.json(
@@ -58,10 +66,28 @@ export async function GET(request: Request) {
   for (const symbol of symbolsToFetch) {
     try {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const quote: any = await yahooFinance.quote(symbol);
+      const quote: any = await yahooCircuitBreaker.execute(
+        () => yahooFinance.quote(symbol),
+        () => {
+          const fb = FALLBACK_QUOTES[symbol];
+          if (!fb) throw new Error(`No fallback for ${symbol}`);
+          return {
+            symbol,
+            shortName: fb.name,
+            regularMarketPrice: fb.price,
+            regularMarketPreviousClose: fb.price,
+            regularMarketChange: fb.change,
+            regularMarketChangePercent: fb.changePercent,
+            regularMarketVolume: 0,
+            marketCap: undefined,
+            regularMarketTime: undefined,
+            _fallback: true,
+          };
+        },
+      );
 
       const assetQuote: AssetQuote = {
-        symbol: quote.symbol,
+        symbol: quote.symbol ?? symbol,
         name: quote.shortName ?? quote.longName ?? symbol,
         assetType: detectAssetType(symbol),
         price: quote.regularMarketPrice ?? 0,
@@ -76,6 +102,10 @@ export async function GET(request: Request) {
       };
 
       cache.set(symbol, { data: assetQuote, expiresAt: now + CACHE_TTL_MS });
+      if (cache.size > 500) {
+        const firstKey = cache.keys().next().value;
+        if (firstKey) cache.delete(firstKey);
+      }
       results.push(assetQuote);
     } catch (err) {
       console.error(`Failed to fetch quote for ${symbol}:`, err);
@@ -83,5 +113,7 @@ export async function GET(request: Request) {
     }
   }
 
-  return NextResponse.json(results);
+  const response = NextResponse.json(results);
+  response.headers.set('Cache-Control', 'public, s-maxage=15, stale-while-revalidate=30');
+  return response;
 }

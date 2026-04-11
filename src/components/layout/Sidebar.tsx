@@ -12,10 +12,9 @@ export interface NavBadges {
 
 const navItems = [
   { href: '/', label: 'Home', icon: '\u2302' },
-  { href: '/simulator', label: 'Free Play', icon: '\u2191' },
+  { href: '/simulator', label: 'Trade', icon: '\u2191' },
   { href: '/scenarios', label: 'Scenarios', icon: '\u25CE' },
-  { href: '/leaderboard', label: 'Leaderboard', icon: '\u2655' },
-  { href: '/achievements', label: 'Achievements', icon: '\u2605' },
+  { href: '/learn', label: 'Learn', icon: '\u2709' },
   { href: '/profile', label: 'Profile', icon: '\u263A' },
 ] as const;
 

@@ -507,30 +507,24 @@ export default function PortfolioDashboardPage() {
               </table>
             ) : (
               <div className="flex flex-col items-center py-16 text-center">
-                <span className="mb-3 text-5xl" role="img" aria-label="Vestor teaching">
-                  {'\u{1F393}'}
+                <span className="mb-3 text-5xl" role="img" aria-label="Rocket">
+                  {'\u{1F680}'}
                 </span>
-                <h3 className="mb-2 text-xl font-bold text-white">
-                  Your portfolio is empty
+                <h3 className="mb-2 text-2xl font-bold text-white">
+                  Ready to invest?
                 </h3>
-                <p className="mb-8 max-w-sm text-sm text-gray-500">
-                  Let&apos;s make your first trade! Pick a stock, run a
-                  scenario, or browse what&apos;s popular.
+                <p className="mb-6 max-w-sm text-sm text-gray-400">
+                  Search for a stock and make your first trade.
+                  Your portfolio will come to life once you own something!
                 </p>
 
-                <div className="grid w-full max-w-lg gap-3 sm:grid-cols-3">
-                  <Link href="/simulator/trade">
-                    <GlowCard
-                      glow="cyan"
-                      className="cursor-pointer p-4 text-center transition-transform hover:scale-[1.03]"
-                    >
-                      <span className="mb-1 block text-2xl">{'\u{1F50D}'}</span>
-                      <span className="text-sm font-medium text-cyan-400">
-                        Search Stocks
-                      </span>
-                    </GlowCard>
-                  </Link>
+                <Link href="/simulator/trade">
+                  <NeonButton variant="primary" size="lg" className="min-w-[220px] text-base mb-8">
+                    Find a Stock to Buy
+                  </NeonButton>
+                </Link>
 
+                <div className="grid w-full max-w-lg gap-3 sm:grid-cols-2">
                   <Link href="/simulator/trade">
                     <GlowCard
                       glow="purple"

@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import yahooFinance from 'yahoo-finance2';
+import { rateLimit } from '../../middleware-helpers';
 
 interface ValidateRequest {
   symbol: string;
@@ -19,6 +20,9 @@ interface ValidateResponse {
 const PRICE_TOLERANCE = 0.02; // 2%
 
 export async function POST(request: Request) {
+  const rateLimitResult = rateLimit(request, 'trade', 30, 60_000);
+  if (rateLimitResult) return rateLimitResult;
+
   try {
     const body = (await request.json()) as ValidateRequest;
     const { symbol, side, type, quantity, limitPrice, currentPrice } = body;

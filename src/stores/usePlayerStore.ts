@@ -8,6 +8,7 @@ import type {
 } from '@/types';
 import { getLevelForXP, getXPToNextLevel } from '@/data/levels';
 import { calculateXP, type XPContext } from '@/lib/xp-rules';
+import { trackEvent, trackAchievementUnlocked } from '@/lib/analytics';
 
 // ---- XP transaction record ----
 export interface XPTransaction {
@@ -119,6 +120,8 @@ export const usePlayerStore = create<PlayerState>()(
           },
           xpHistory: [...get().xpHistory, transaction],
         });
+
+        trackEvent('xp_earned', { amount });
       },
 
       awardXPForAction: (action: string, reason: string, context?: XPContext): number => {
@@ -148,6 +151,8 @@ export const usePlayerStore = create<PlayerState>()(
             achievements: [...profile.achievements, unlock],
           },
         });
+
+        trackAchievementUnlocked(achievementId, context ?? achievementId);
       },
 
       completeDailyChallenge: (id: string) => {
@@ -256,6 +261,23 @@ export const usePlayerStore = create<PlayerState>()(
         set({ streakFreezes: get().streakFreezes + count });
       },
     }),
-    { name: 'kind-invest-player' },
+    {
+      name: 'kind-invest-player',
+      version: 1,
+      migrate: (persistedState: unknown, version: number) => {
+        if (version === 0) {
+          return {
+            profile: createDefaultProfile(),
+            leaderboard: [],
+            xpHistory: [],
+            currentStreak: 0,
+            longestStreak: 0,
+            lastActiveDate: '',
+            streakFreezes: 1,
+          };
+        }
+        return persistedState as PlayerState;
+      },
+    },
   ),
 );

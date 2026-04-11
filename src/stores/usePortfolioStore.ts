@@ -18,6 +18,7 @@ import {
   calculateMarginCall,
   calculateDailyInterest,
 } from '@/lib/margin';
+import { trackTrade } from '@/lib/analytics';
 
 interface OrderParams {
   symbol: string;
@@ -371,14 +372,22 @@ export const usePortfolioStore = create<PortfolioState>()(
           const sessionWithOrder: SimulatorSession = { ...session, orders: [...session.orders, order] };
           const filled = fillOrder(sessionWithOrder, order, currentPrice);
           set({ session: filled });
-          return filled.orders.find((o) => o.id === order.id) ?? order;
+          const filledResult = filled.orders.find((o) => o.id === order.id) ?? order;
+          if (filledResult.status === 'filled') {
+            trackTrade(filledResult.symbol, filledResult.side, filledResult.filledQuantity ?? filledResult.quantity, filledResult.filledPrice ?? currentPrice);
+          }
+          return filledResult;
         }
 
         if (params.type === 'bracket' && currentPrice) {
           const sessionWithOrder: SimulatorSession = { ...session, orders: [...session.orders, order] };
           const filled = fillOrder(sessionWithOrder, order, currentPrice);
           set({ session: filled });
-          return filled.orders.find((o) => o.id === order.id) ?? order;
+          const filledResult = filled.orders.find((o) => o.id === order.id) ?? order;
+          if (filledResult.status === 'filled') {
+            trackTrade(filledResult.symbol, filledResult.side, filledResult.filledQuantity ?? filledResult.quantity, filledResult.filledPrice ?? currentPrice);
+          }
+          return filledResult;
         }
 
         set({ session: { ...session, orders: [...session.orders, order] } });
@@ -681,6 +690,20 @@ export const usePortfolioStore = create<PortfolioState>()(
         });
       },
     }),
-    { name: 'kind-invest-portfolio' },
+    {
+      name: 'kind-invest-portfolio',
+      version: 1,
+      migrate: (persistedState: unknown, version: number) => {
+        if (version === 0) {
+          return {
+            session: null,
+            sessions: [],
+            activeSessionId: null,
+            allSessions: [],
+          };
+        }
+        return persistedState as PortfolioState;
+      },
+    },
   ),
 );

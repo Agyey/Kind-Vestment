@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import yahooFinance from 'yahoo-finance2';
 import { NewsItem } from '@/types';
+import { rateLimit } from '../../middleware-helpers';
 
 // Cache news for 10 minutes
 const cache = new Map<string, { data: NewsItem[]; expiresAt: number }>();
@@ -39,12 +40,23 @@ function generateMockNews(symbol: string): NewsItem[] {
 }
 
 export async function GET(request: Request) {
+  const rateLimitResult = rateLimit(request, 'news', 30, 60_000);
+  if (rateLimitResult) return rateLimitResult;
+
   const { searchParams } = new URL(request.url);
   const symbol = searchParams.get('symbol');
 
   if (!symbol) {
     return NextResponse.json(
       { error: 'Missing required query parameter: symbol' },
+      { status: 400 },
+    );
+  }
+
+  const SYMBOL_REGEX = /^[A-Z0-9.\-=^]{1,12}$/;
+  if (!SYMBOL_REGEX.test(symbol.toUpperCase())) {
+    return NextResponse.json(
+      { error: 'Invalid symbol format' },
       { status: 400 },
     );
   }
@@ -83,13 +95,25 @@ export async function GET(request: Request) {
     // If we got news from the API, cache and return it
     if (newsItems.length > 0) {
       cache.set(upperSymbol, { data: newsItems, expiresAt: now + CACHE_TTL_MS });
-      return NextResponse.json(newsItems);
+      if (cache.size > 500) {
+        const firstKey = cache.keys().next().value;
+        if (firstKey) cache.delete(firstKey);
+      }
+      const response = NextResponse.json(newsItems);
+      response.headers.set('Cache-Control', 'public, s-maxage=600, stale-while-revalidate=1200');
+      return response;
     }
 
     // Fall back to mock news if the API returned nothing
     const mockNews = generateMockNews(upperSymbol);
     cache.set(upperSymbol, { data: mockNews, expiresAt: now + CACHE_TTL_MS });
-    return NextResponse.json(mockNews);
+    if (cache.size > 500) {
+      const firstKey = cache.keys().next().value;
+      if (firstKey) cache.delete(firstKey);
+    }
+    const response = NextResponse.json(mockNews);
+    response.headers.set('Cache-Control', 'public, s-maxage=600, stale-while-revalidate=1200');
+    return response;
   } catch (err) {
     console.error(`News fetch failed for ${symbol}:`, err);
     // Fall back to mock news on error

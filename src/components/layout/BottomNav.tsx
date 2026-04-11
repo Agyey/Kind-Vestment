@@ -17,7 +17,7 @@ const tabs: NavTab[] = [
   { href: '/', label: 'Home', icon: '\u2302', iconActive: '\u2302' },
   { href: '/simulator', label: 'Trade', icon: '\u2191', iconActive: '\u2191' },
   { href: '/scenarios', label: 'Scenarios', icon: '\u25CE', iconActive: '\u25C9' },
-  { href: '/leaderboard', label: 'Social', icon: '\u2655', iconActive: '\u2655' },
+  { href: '/learn', label: 'Learn', icon: '\u2709', iconActive: '\u2709' },
   { href: '/profile', label: 'Profile', icon: '\u263A', iconActive: '\u263B' },
 ];
 

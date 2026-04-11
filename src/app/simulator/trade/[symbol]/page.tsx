@@ -19,6 +19,7 @@ import MarginPanel from '@/components/trading/MarginPanel';
 import { usePortfolioStore } from '@/stores/usePortfolioStore';
 import { useMarketStore } from '@/stores/useMarketStore';
 import { usePlayerStore } from '@/stores/usePlayerStore';
+import { useToastStore } from '@/stores/useToastStore';
 import { formatCurrency, formatPercent, formatCompactNumber, formatShares } from '@/lib/format';
 import { cn } from '@/lib/cn';
 import type { OrderSide, OrderType, OHLCVBar } from '@/types';
@@ -184,16 +185,40 @@ export default function TradePage({ params }: TradePageProps) {
         stopPrice: stopPrice ? parseFloat(stopPrice) : undefined,
       });
       awardXP(10, `Placed ${side} order for ${symbol}`);
-      setToast(
-        order.status === 'filled'
-          ? `Order filled at ${formatCurrency(order.filledPrice ?? currentPrice)}`
-          : `${orderType.charAt(0).toUpperCase() + orderType.slice(1)} order placed`,
-      );
+
+      // Increment totalTradesExecuted and check for first trade
+      const playerState = usePlayerStore.getState();
+      const newTradeCount = playerState.profile.totalTradesExecuted + 1;
+      usePlayerStore.setState({
+        profile: { ...playerState.profile, totalTradesExecuted: newTradeCount },
+      });
+
+      const addToast = useToastStore.getState().add;
+
+      if (newTradeCount === 1) {
+        // First ever trade — special celebration
+        addToast({
+          type: 'success',
+          title: '\u{1F389} First trade! You\'re officially an investor!',
+          description: 'Trade executed! +10 XP',
+          duration: 5000,
+        });
+      } else {
+        addToast({
+          type: 'success',
+          title: order.status === 'filled'
+            ? `Order filled at ${formatCurrency(order.filledPrice ?? currentPrice)}`
+            : `${orderType.charAt(0).toUpperCase() + orderType.slice(1)} order placed`,
+          description: '+10 XP',
+          duration: 3000,
+        });
+      }
+
+      setToast(null);
       setQuantity('');
       setDollarAmount('');
       setLimitPrice('');
       setStopPrice('');
-      setTimeout(() => setToast(null), 3000);
     } catch (err) {
       setToast(`Error: ${err instanceof Error ? err.message : 'Unknown error'}`);
       setTimeout(() => setToast(null), 4000);

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import yahooFinance from 'yahoo-finance2';
 import type { StockFundamentals, MarketCapCategory } from '@/types';
+import { rateLimit } from '../../middleware-helpers';
 
 const cache = new Map<string, { data: StockFundamentals; expiresAt: number }>();
 const CACHE_TTL_MS = 5 * 60 * 1000;
@@ -15,11 +16,19 @@ function categorizeMarketCap(cap: number | null): MarketCapCategory | null {
 }
 
 export async function GET(request: Request) {
+  const rateLimitResult = rateLimit(request, 'fundamentals', 20, 60_000);
+  if (rateLimitResult) return rateLimitResult;
+
   const { searchParams } = new URL(request.url);
   const symbol = searchParams.get('symbol');
 
   if (!symbol) {
     return NextResponse.json({ error: 'Missing symbol parameter' }, { status: 400 });
+  }
+
+  const SYMBOL_REGEX = /^[A-Z0-9.\-=^]{1,12}$/;
+  if (!SYMBOL_REGEX.test(symbol.toUpperCase())) {
+    return NextResponse.json({ error: 'Invalid symbol format' }, { status: 400 });
   }
 
   const upper = symbol.toUpperCase();
@@ -62,7 +71,14 @@ export async function GET(request: Request) {
     };
 
     cache.set(upper, { data: fundamentals, expiresAt: now + CACHE_TTL_MS });
-    return NextResponse.json(fundamentals);
+    if (cache.size > 500) {
+      const firstKey = cache.keys().next().value;
+      if (firstKey) cache.delete(firstKey);
+    }
+
+    const response = NextResponse.json(fundamentals);
+    response.headers.set('Cache-Control', 'public, s-maxage=300, stale-while-revalidate=600');
+    return response;
   } catch (err) {
     console.error(`Fundamentals fetch failed for ${symbol}:`, err);
     return NextResponse.json({ error: `Failed to fetch fundamentals for ${symbol}` }, { status: 500 });

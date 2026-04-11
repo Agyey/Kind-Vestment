@@ -9,6 +9,7 @@ import type {
 } from '@/types';
 import { usePortfolioStore } from './usePortfolioStore';
 import { useMarketStore } from './useMarketStore';
+import { trackEvent } from '@/lib/analytics';
 
 interface ScenarioState {
   scenario: ScenarioDefinition | null;
@@ -291,6 +292,13 @@ export const useScenarioStore = create<ScenarioState>()((set, get) => ({
     };
 
     set({ result });
+
+    trackEvent('scenario_completed', {
+      scenarioId: result.scenarioId,
+      grade: result.grade,
+      score: result.overallScore,
+    });
+
     return result;
   },
 

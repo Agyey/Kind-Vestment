@@ -1,7 +1,7 @@
 'use client';
 
-import { useState } from 'react';
-import { useRouter } from 'next/navigation';
+import { Suspense, useState, useEffect } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { motion } from 'framer-motion';
 import { AppShell } from '@/components/layout/AppShell';
 import { GlowCard } from '@/components/ui/GlowCard';
@@ -26,12 +26,34 @@ const fadeUp = {
 };
 
 export default function SimulatorSetupPage() {
+  return (
+    <Suspense>
+      <SimulatorSetupContent />
+    </Suspense>
+  );
+}
+
+function SimulatorSetupContent() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const createSession = usePortfolioStore((s) => s.createSession);
   const existingSession = usePortfolioStore((s) => s.session);
 
   const [fundName, setFundName] = useState('');
   const [principal, setPrincipal] = useState<number>(100_000);
+
+  // Quick Start: auto-create session and redirect when ?quickstart=true
+  useEffect(() => {
+    if (searchParams.get('quickstart') === 'true') {
+      createSession('My Portfolio', 'freeplay', 100_000);
+      router.replace('/simulator/trade');
+    }
+  }, [searchParams, createSession, router]);
+
+  function handleQuickStart() {
+    createSession('My Portfolio', 'freeplay', 100_000);
+    router.push('/simulator/trade');
+  }
 
   function handleStart() {
     const name = fundName.trim() || 'My Fund';
@@ -55,6 +77,38 @@ export default function SimulatorSetupPage() {
           <p className="mt-3 text-gray-500">
             Choose a name and starting capital to begin free play trading.
           </p>
+        </motion.div>
+
+        {/* Quick Start — prominent CTA */}
+        <motion.div variants={fadeUp} className="mb-10">
+          <GlowCard
+            glow="cyan"
+            className="flex flex-col items-center py-8 px-6 text-center"
+          >
+            <span className="mb-3 text-4xl">{'\u{26A1}'}</span>
+            <h2 className="text-2xl font-bold text-white mb-2">Quick Start</h2>
+            <p className="text-sm text-gray-400 mb-6 max-w-md">
+              Jump straight into trading with $100,000 in virtual cash.
+              No setup needed.
+            </p>
+            <NeonButton
+              variant="primary"
+              size="lg"
+              onClick={handleQuickStart}
+              className="min-w-[240px] text-lg"
+            >
+              Start Trading Now
+            </NeonButton>
+          </GlowCard>
+        </motion.div>
+
+        {/* Divider */}
+        <motion.div variants={fadeUp} className="mb-8 flex items-center gap-4">
+          <div className="h-px flex-1 bg-[#1a1a2e]" />
+          <span className="text-xs uppercase tracking-wider text-gray-600">
+            or customize your fund
+          </span>
+          <div className="h-px flex-1 bg-[#1a1a2e]" />
         </motion.div>
 
         {/* Existing session notice */}

@@ -55,6 +55,19 @@ export const useWatchlistStore = create<WatchlistState>()(
         watchlists: s.watchlists.map((w) => (w.id === watchlistId ? { ...w, symbols } : w)),
       })),
     }),
-    { name: 'kindvest-watchlists' },
+    {
+      name: 'kindvest-watchlists',
+      version: 1,
+      migrate: (persistedState: unknown, version: number) => {
+        if (version === 0) {
+          return {
+            watchlists: [
+              { id: 'default', name: 'My Watchlist', symbols: ['AAPL', 'MSFT', 'GOOGL', 'AMZN', 'NVDA'], createdAt: Date.now() },
+            ],
+          };
+        }
+        return persistedState as WatchlistState;
+      },
+    },
   ),
 );

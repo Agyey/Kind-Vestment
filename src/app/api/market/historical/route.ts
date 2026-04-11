@@ -1,12 +1,16 @@
 import { NextResponse } from 'next/server';
 import yahooFinance from 'yahoo-finance2';
 import { OHLCVBar } from '@/types';
+import { rateLimit } from '../../middleware-helpers';
 
 // Aggressive cache for historical data - 24 hours
 const cache = new Map<string, { data: OHLCVBar[]; expiresAt: number }>();
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 
 export async function GET(request: Request) {
+  const rateLimitResult = rateLimit(request, 'historical', 30, 60_000);
+  if (rateLimitResult) return rateLimitResult;
+
   const { searchParams } = new URL(request.url);
   const symbol = searchParams.get('symbol');
   const from = searchParams.get('from');
@@ -22,6 +26,14 @@ export async function GET(request: Request) {
   if (!symbol) {
     return NextResponse.json(
       { error: 'Missing required query parameter: symbol' },
+      { status: 400 },
+    );
+  }
+
+  const SYMBOL_REGEX = /^[A-Z0-9.\-=^]{1,12}$/;
+  if (!SYMBOL_REGEX.test(symbol.toUpperCase())) {
+    return NextResponse.json(
+      { error: 'Invalid symbol format' },
       { status: 400 },
     );
   }
@@ -83,8 +95,14 @@ export async function GET(request: Request) {
     }
 
     cache.set(cacheKey, { data: bars, expiresAt: now + CACHE_TTL_MS });
+    if (cache.size > 500) {
+      const firstKey = cache.keys().next().value;
+      if (firstKey) cache.delete(firstKey);
+    }
 
-    return NextResponse.json(bars);
+    const response = NextResponse.json(bars);
+    response.headers.set('Cache-Control', 'public, s-maxage=3600, stale-while-revalidate=7200');
+    return response;
   } catch (err) {
     console.error(`Historical data fetch failed for ${symbol}:`, err);
     return NextResponse.json(

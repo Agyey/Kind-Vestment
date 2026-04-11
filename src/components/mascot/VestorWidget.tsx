@@ -244,9 +244,23 @@ export function VestorWidget({ className }: { className?: string }) {
     if (!visited) {
       sessionStorage.setItem('vestor-visited', '1');
 
-      if (!lastVisit) {
-        // First time ever
-        setTimeout(() => enqueue('first_visit'), 1500);
+      // Check if this is a brand-new player (0 XP, 0 trades)
+      const player = usePlayerStore.getState().profile;
+      const isFirstTimeUser = player.xp === 0 && player.totalTradesExecuted === 0;
+
+      if (!lastVisit || isFirstTimeUser) {
+        // First time ever — show personalized welcome
+        setTimeout(() => {
+          useVestorStore.getState().triggerReaction('first_visit');
+          // Override with the specific onboarding message
+          useVestorStore.setState({
+            speechText:
+              "Welcome to Kind Vest! \u{1F989} I'm Vestor, your investment coach. Let's make your first trade \u2014 try searching for AAPL!",
+            isSpeaking: true,
+            currentEmotion: 'excited',
+            isVisible: true,
+          });
+        }, 1500);
       } else {
         // Welcome back
         setTimeout(() => enqueue('welcome_back'), 1500);

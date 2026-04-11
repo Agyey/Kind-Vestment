@@ -125,6 +125,21 @@ export const useEducationStore = create<EducationState>()(
         });
       },
     }),
-    { name: 'kind-invest-education' },
+    {
+      name: 'kind-invest-education',
+      version: 1,
+      migrate: (persistedState: unknown, version: number) => {
+        if (version === 0) {
+          return {
+            completedLessons: [],
+            quizScores: {},
+            currentModule: LESSON_MODULES[0]?.id ?? 'investing-basics',
+            skillLevels: {},
+            assessmentComplete: false,
+          };
+        }
+        return persistedState as EducationState;
+      },
+    },
   ),
 );

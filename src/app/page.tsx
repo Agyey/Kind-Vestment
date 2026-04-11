@@ -231,7 +231,7 @@ export default function HomePage() {
             animate={{ opacity: 1 }}
             className="mt-10 flex flex-col items-center gap-4 sm:flex-row sm:gap-5"
           >
-            <Link href="/simulator">
+            <Link href="/simulator?quickstart=true">
               <Button
                 variant="primary"
                 size="2xl"
@@ -253,8 +253,7 @@ export default function HomePage() {
 
           {/* Social proof */}
           <p className="mt-8 text-sm text-gray-500">
-            Join <span className="text-gray-400 font-semibold">0</span> investors
-            already learning
+            Start your investing journey today &mdash; zero risk, real learning
           </p>
         </div>
 
@@ -505,7 +504,7 @@ export default function HomePage() {
           </p>
 
           <div className="flex flex-col items-center gap-4 sm:flex-row sm:justify-center sm:gap-5">
-            <Link href="/simulator">
+            <Link href="/simulator?quickstart=true">
               <Button
                 variant="primary"
                 size="2xl"
@@ -543,7 +542,7 @@ export default function HomePage() {
           </Link>
           <span>&bull;</span>
           <Link
-            href="/education"
+            href="/learn"
             className="transition-colors hover:text-cyan-400"
           >
             Education
