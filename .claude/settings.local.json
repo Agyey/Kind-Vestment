@@ -1,0 +1,18 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(npx create-next-app@latest . --typescript --tailwind --eslint --app --src-dir --import-alias \"@/*\" --use-npm --no-turbopack)",
+      "Bash(export PATH=\"$PATH:/c/Program Files/nodejs:/c/Users/botNet/AppData/Roaming/npm:/c/nvm4w/nodejs\")",
+      "Read(//c/Program Files/**)",
+      "Read(//c/Users/botNet/AppData/Local/Programs/**)",
+      "Read(//c//**)",
+      "Bash(cmd.exe /c \"where node 2>nul && node --version\")",
+      "Bash(powershell.exe -Command \"Get-Command node -ErrorAction SilentlyContinue | Select-Object Source\")",
+      "Bash(powershell.exe -NoProfile -Command \"& { Get-Command node -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source }\")",
+      "Bash(powershell.exe -NoProfile -Command \"& { Get-ChildItem 'C:\\\\Program Files\\\\nodejs' -ErrorAction SilentlyContinue | Select-Object Name }\")",
+      "Bash(powershell.exe -NoProfile -Command \"& { Test-Path 'C:\\\\Program Files\\\\nodejs\\\\node.exe' }\")",
+      "Bash(powershell.exe -NoProfile -Command \"& { winget --version }\")",
+      "Bash(powershell.exe -NoProfile -Command \"winget install OpenJS.NodeJS.LTS --accept-source-agreements --accept-package-agreements\")"
+    ]
+  }
+}
